@@ -33,3 +33,15 @@ if (location.protocol === 'tamago:' && isTopFrame) {
     onData: (callback) => ipcRenderer.on('internal:data', (_event, state) => callback(state)),
   });
 }
+
+// Windows のパスキー橋渡し。https（または localhost）のトップフレーム
+// でだけ、最小限の invoke を公開する。メインワールド側シムが取り込んで
+// すぐ消す。origin の検証はメインプロセス側で送信元URLから行う。
+if (process.platform === 'win32' && isTopFrame
+  && (location.protocol === 'https:'
+    || (location.protocol === 'http:'
+      && (location.hostname === 'localhost' || location.hostname === '127.0.0.1')))) {
+  contextBridge.exposeInMainWorld('__tamagoPasskeyBridge', {
+    invoke: (payload) => ipcRenderer.invoke('passkey:invoke', payload),
+  });
+}

@@ -185,8 +185,11 @@ https（またはlocalhost）のオリジンに限って許可している。
 
 環境ごとの対応状況：
 
-- Windows：Windows Helloでパスキーが使える見込み。サイト側の対応と
-  Windows Helloの設定が必要
+- Windows：Windows Helloでパスキーが使える。ElectronにはWindowsの
+  WebAuthn delegateが無いため、ページ側シムで
+  `navigator.credentials` を横取りし、webauthn.dllを直接呼ぶ橋渡しを
+  内蔵している。サイト側の対応とWindows Helloの設定が必要。
+  autofill（conditional mediation）には対応していない
 - macOS：Touch IDパスキーにはElectron 42以降の `app.configureWebAuthn` と
   コード署名のentitlementが必要。tamagoはAPIがあればガード付きで呼ぶ
   （keychain access groupは環境変数
@@ -198,7 +201,7 @@ https（またはlocalhost）のオリジンに限って許可している。
 現在の環境での対応状況は `tamago://about` に表示する。動作確認用の
 テストページ（webauthn.io）へのリンクもそこにある。
 
-Electronのバージョンは現在 `^33.0.0`。Windowsのパスキーにはこれで足りる。
+Electronのバージョンは現在 `^33.0.0`。
 macOS対応のために42以降へ上げる場合は、メジャーバージョンを跨ぐ互換性
 確認（破壊的変更の洗い出しと実機確認）が別途必要。
 

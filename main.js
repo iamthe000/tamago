@@ -2,6 +2,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, scre
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
+const { shimSource: passkeyShimSource } = require('./webauthn-shim');
 
 app.setName('tamago');
 
@@ -605,11 +606,29 @@ function sendState(ctx) {
 
 
 // ---------- パスキー（WebAuthn） ----------
-// httpsオリジンでRP IDが一致すれば、Chromium内蔵のWebAuthnが
-// OSの認証（Windows Hello等）を呼ぶ。tamago側でやることは、
-// 権限ハンドラで publickey-credentials-get/create を塞がないことと、
-// macOSで app.configureWebAuthn があれば呼ぶこと。
+// ElectronにはWindowsのWebAuthn delegateが無く、権限を許可しても
+// Windows Helloの画面は出ない。そのためWindowsではページ側シム
+// （webauthn-shim.js）で navigator.credentials を横取りし、
+// webauthn.dll を直接呼ぶ（webauthn-win.js）。
+// macOSは app.configureWebAuthn があれば呼ぶ。
 // Linux/WSL2にはネイティブ経路が無いので、そこでは利用できない。
+let winPasskey = null;
+function loadWinPasskey() {
+  if (process.platform !== 'win32') return null;
+  if (!winPasskey) {
+    try { winPasskey = require('./webauthn-win'); } catch { winPasskey = false; }
+  }
+  return winPasskey || null;
+}
+function winPasskeyAvailable() {
+  const mod = loadWinPasskey();
+  try { return Boolean(mod && mod.isAvailable()); } catch { return false; }
+}
+function injectPasskeyShim(wc) {
+  if (process.platform !== 'win32' || !wc || wc.isDestroyed()) return;
+  if (!/^https:/i.test(wc.getURL()) && !/^http:\/\/(localhost|127\.0\.0\.1)([:/]|$)/i.test(wc.getURL())) return;
+  wc.executeJavaScript(passkeyShimSource, true).catch(() => { /* 遷移直後等は無視 */ });
+}
 let webAuthnConfigured = false;
 let webAuthnConfigureError = '';
 
@@ -658,9 +677,11 @@ function passkeyStatus() {
   if (process.platform === 'win32') {
     return {
       platform: 'Windows',
-      status: '利用できる見込みです',
-      detail: 'httpsのサイトで、Windows Helloによるパスキーの作成・サインインが使えます。'
-        + 'サイト側がパスキーに対応していることと、Windows Helloの設定が必要です。',
+      status: winPasskeyAvailable() ? '利用できます' : '利用できません',
+      detail: 'httpsのサイトで、Windows Helloによるパスキーの作成・サインインが使えます'
+        + '（webauthn.dll を直接呼ぶ橋渡しを内蔵）。'
+        + 'サイト側がパスキーに対応していることと、Windows Helloの設定が必要です。'
+        + 'autofill（conditional mediation）には対応していません。',
       testUrl,
     };
   }
@@ -1175,6 +1196,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   });
   wc.on('did-finish-load', () => {
     if (!alive()) return;
+    injectPasskeyShim(wc); // dom-readyで入らなかった場合の保険（冪等）
     tab.internalRetryCount = 0;
     tab.crashCount = 0; // 正常に読み込めたらクラッシュ回数は数え直す
   });
@@ -1230,6 +1252,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
     });
   });
   wc.on('dom-ready', () => {
+    if (alive()) injectPasskeyShim(wc);
     // 既定ズームはViewごとに一度だけ。Ctrl+＋/－で変えた分を遷移で戻さない
     if (alive() && !tab.zoomApplied) {
       tab.zoomApplied = true;
@@ -2448,6 +2471,40 @@ function internalAllowed(event, action) {
     : ['getState', 'open']; // 未知ホストの案内ページ
   return allowed.includes(action) ? ctx : null;
 }
+
+// パスキー橋渡し。送信元がタブのメインフレームで、https（または
+// localhost）であることを確認し、originは送信元URLから取る
+// （ページが申告したoriginは信用しない）。
+ipcMain.handle('passkey:invoke', async (event, payload) => {
+  try {
+    const mod = loadWinPasskey();
+    if (!mod) return { ok: false, errorName: 'NotAllowedError', message: 'この環境ではパスキーは使えません' };
+    const frame = event.senderFrame;
+    if (!frame || frame.parent) return { ok: false, errorName: 'NotAllowedError', message: 'サブフレームでは使えません' };
+    const ctx = ctxFromWebContents(event.sender);
+    if (!ctx || !ctx.win || ctx.win.isDestroyed()) {
+      return { ok: false, errorName: 'NotAllowedError', message: 'ウィンドウが見つかりません' };
+    }
+    const frameUrl = new URL(frame.url);
+    const origin = frameUrl.origin;
+    const handle = ctx.win.getNativeWindowHandle();
+    const hwnd = handle.length >= 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0));
+    const args = { hwnd, origin, payload, incognito: ctx.incognito };
+    const result = payload && payload.kind === 'create'
+      ? await mod.createCredential(args)
+      : await mod.getAssertion(args);
+    return { ok: true, result };
+  } catch (error) {
+    diag('passkey-error', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+    return {
+      ok: false,
+      errorName: (error && error.name) || 'NotAllowedError',
+      message: String(error && error.message ? error.message : 'パスキーの操作に失敗しました'),
+    };
+  }
+});
 
 ipcMain.handle('internal:get-state', (event) => {
   const ctx = internalAllowed(event, 'getState');
