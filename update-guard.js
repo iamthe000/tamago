@@ -1,15 +1,16 @@
 'use strict';
 
 // 自動アップデートの空き容量ガード（純粋ロジック）。
-// インストーラーは約80MB（圧縮）。展開後のアプリはその数倍になり、
+// インストーラーは約80MB（圧縮）、展開後のアプリは約250MB前後。
 // 更新中はダウンロード済みインストーラー・展開用の一時ファイル・
-// 新旧アプリが同時に存在しうる。そこで:
+// 新旧アプリが同時に存在しうるが、過剰に止めないよう必要量は
+// インストール先で約300MBを目安にする。そこで:
 //   ダウンロード前: キャッシュ側に インストーラー×2＋100MiB
-//                   （本体＋差分/blockmap/一時ファイル分）
-//                   インストール先に インストーラー×3＋200MiB
-//                   （展開後のアプリ＋一時ファイル＋余裕）
+//                   （本体＋差分/blockmap/一時ファイル分、約260MB）
+//                   インストール先に インストーラー×2＋140MiB
+//                   （展開後のアプリ＋一時ファイル分の余裕、約300MB）
 //   インストール前: キャッシュ側に インストーラー×1＋50MiB
-//                   インストール先に インストーラー×3＋200MiB
+//                   インストール先に インストーラー×2＋140MiB
 // を要求する。空きが取れない（判定不能）場所はブロックしない。
 const MIB = 1024 * 1024;
 const FALLBACK_INSTALLER_BYTES = 85 * MIB;
@@ -17,8 +18,8 @@ const DOWNLOAD_CACHE_MULTIPLIER = 2;
 const DOWNLOAD_CACHE_MARGIN_BYTES = 100 * MIB;
 const INSTALL_CACHE_MULTIPLIER = 1;
 const INSTALL_CACHE_MARGIN_BYTES = 50 * MIB;
-const INSTALL_MULTIPLIER = 3;
-const INSTALL_MARGIN_BYTES = 200 * MIB;
+const INSTALL_MULTIPLIER = 2;
+const INSTALL_MARGIN_BYTES = 140 * MIB;
 
 // electron-updater の UpdateInfo からインストーラーのサイズを取り出す。
 // files[].size が無い／不正な場合は実績値ベースのフォールバックを使う。
