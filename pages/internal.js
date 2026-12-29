@@ -639,7 +639,8 @@ function render() {
     return;
   }
   applyTheme();
-  document.getElementById('head-sunglasses').hidden = !state.incognito;
+  // SVGの<g>では hidden プロパティが属性に反映されないため、属性を直接切り替える
+  document.getElementById('head-sunglasses').toggleAttribute('hidden', !state.incognito);
   const title = Object.hasOwn(TITLES, route) ? TITLES[route] : 'tamago';
   titleEl.textContent = title;
   document.title = title;

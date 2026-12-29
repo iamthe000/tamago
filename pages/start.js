@@ -17,7 +17,8 @@ function applyState(state) {
   if (Object.hasOwn(ENGINES, engine)) form.action = ENGINES[engine];
 
   const incognito = Boolean(state.incognito);
-  document.getElementById('sunglasses').hidden = !incognito;
+  // SVGの<g>では hidden プロパティが属性に反映されないため、属性を直接切り替える
+  document.getElementById('sunglasses').toggleAttribute('hidden', !incognito);
   document.getElementById('incognito-note').hidden = !incognito;
 
   // 背景はテーマ色に合わせず白に固定する（元のデザイン通り）。
