@@ -100,7 +100,12 @@ function renderTabs(state) {
     });
 
     el.append(icon, title, close);
+    el.dataset.tabId = String(tab.id);
     el.addEventListener('click', () => api.activateTab(tab.id));
+    el.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      openTabMenu(tab.id, event.clientX, event.clientY);
+    });
     // 中クリックで閉じる
     el.addEventListener('auxclick', (event) => {
       if (event.button === 1 && !event.target.closest('button')) api.closeTab(tab.id);
@@ -131,6 +136,122 @@ function renderTabs(state) {
   reloadButton.dataset.loading = state.loading ? '1' : '';
   renderBookmarkToggle();
 }
+
+// ---------- タブ右クリックメニュー ----------
+const tabMenu = document.getElementById('tab-menu');
+const TAB_MENU_ITEMS = [
+  {
+    action: 'new-tab',
+    label: '新規タブ',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>',
+  },
+  {
+    action: 'new-window',
+    label: '新規ウィンドウ',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="13" height="13" rx="3"></rect><path d="M16.5 8.5 h1 a3 3 0 0 1 3 3 v7 a3 3 0 0 1-3 3 h-7 a3 3 0 0 1-3-3 v-1"></path></svg>',
+  },
+  {
+    action: 'reload',
+    label: '再読み込み',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline></svg>',
+  },
+  {
+    action: 'reload-no-cache',
+    label: 'キャッシュを削除して再読み込み',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></svg>',
+  },
+  {
+    action: 'copy-url',
+    label: 'URLをコピー',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5 v-2 a2.5 2.5 0 0 0-2.5-2.5 h-6 A2.5 2.5 0 0 0 4.5 6.5 v6 a2.5 2.5 0 0 0 2.5 2.5 h1.5"></path></svg>',
+  },
+];
+let tabMenuTargetId = null;
+
+function closeTabMenu() {
+  if (tabMenu.hidden) return;
+  tabMenu.hidden = true;
+  tabMenuTargetId = null;
+  for (const el of tabList.querySelectorAll('.tab.menu-target')) {
+    el.classList.remove('menu-target');
+  }
+  api.setTabMenuReserve(0);
+}
+
+function openTabMenu(tabId, x, y) {
+  tabMenuTargetId = tabId;
+  tabMenu.replaceChildren();
+  for (const item of TAB_MENU_ITEMS) {
+    const button = document.createElement('button');
+    button.className = 'tab-menu-item';
+    button.setAttribute('role', 'menuitem');
+    button.innerHTML = item.icon;
+    const label = document.createElement('span');
+    label.textContent = item.label;
+    button.appendChild(label);
+    button.addEventListener('click', () => {
+      const targetId = tabMenuTargetId;
+      closeTabMenu();
+      if (targetId !== null) api.tabContextAction(targetId, item.action);
+    });
+    tabMenu.appendChild(button);
+  }
+  for (const el of tabList.querySelectorAll('.tab')) {
+    el.classList.toggle('menu-target', Number(el.dataset.tabId) === tabId);
+  }
+  tabMenu.hidden = false;
+  // 画面端で切れない位置に置く
+  const rect = tabMenu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  tabMenu.style.left = `${left}px`;
+  tabMenu.style.top = `${top}px`;
+  // コンテンツViewに覆われないよう、メニュー右端まで場所を空けてもらう
+  api.setTabMenuReserve(left + rect.width);
+  const first = tabMenu.querySelector('.tab-menu-item');
+  if (first) first.focus();
+}
+
+// 外側クリック・右クリック・スクロール・リサイズ・フォーカス喪失で閉じる
+document.addEventListener('pointerdown', (event) => {
+  if (!tabMenu.hidden && !tabMenu.contains(event.target)) closeTabMenu();
+}, true);
+document.addEventListener('contextmenu', (event) => {
+  if (!tabMenu.hidden && !event.target.closest('.tab')) closeTabMenu();
+}, true);
+tabList.addEventListener('scroll', closeTabMenu);
+window.addEventListener('resize', closeTabMenu);
+window.addEventListener('blur', closeTabMenu);
+tabMenu.addEventListener('keydown', (event) => {
+  const items = [...tabMenu.querySelectorAll('.tab-menu-item')];
+  const index = items.indexOf(document.activeElement);
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const next = event.key === 'ArrowDown'
+      ? items[(index + 1) % items.length]
+      : items[(index - 1 + items.length) % items.length];
+    if (next) next.focus();
+  }
+});
+
+// ---------- 短い通知とズーム表示 ----------
+const uiToast = document.getElementById('ui-toast');
+let uiToastTimer = null;
+api.onToast((text) => {
+  uiToast.textContent = text;
+  uiToast.hidden = false;
+  if (uiToastTimer) clearTimeout(uiToastTimer);
+  uiToastTimer = setTimeout(() => { uiToast.hidden = true; }, 2000);
+});
+
+const zoomPill = document.getElementById('zoom-pill');
+let zoomPillTimer = null;
+api.onZoom((zoom) => {
+  zoomPill.textContent = `${zoom.percent}%`;
+  zoomPill.hidden = false;
+  if (zoomPillTimer) clearTimeout(zoomPillTimer);
+  zoomPillTimer = setTimeout(() => { zoomPill.hidden = true; }, 1200);
+});
 
 // ---------- サイドバー格納 ----------
 function setSidebarCollapsed(collapsed) {
@@ -187,6 +308,10 @@ api.onTogglePanel((name) => togglePanel(name));
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
+  if (!tabMenu.hidden) {
+    closeTabMenu();
+    return;
+  }
   const active = document.activeElement;
   if (active && active !== document.body
     && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
@@ -576,6 +701,7 @@ const settingEls = {
   downloadDirLabel: document.getElementById('setting-download-dir-label'),
   downloadAskFilename: document.getElementById('setting-download-ask'),
   autoUpdateCheck: document.getElementById('setting-auto-update'),
+  addressSuggest: document.getElementById('setting-address-suggest'),
   homeUrl: document.getElementById('setting-home-url'),
 };
 
@@ -610,6 +736,10 @@ function renderSettings() {
   if (document.activeElement !== settingEls.autoUpdateCheck) {
     settingEls.autoUpdateCheck.checked = settings.autoUpdateCheck !== false;
   }
+  if (document.activeElement !== settingEls.addressSuggest) {
+    settingEls.addressSuggest.checked = settings.addressSuggest !== false;
+  }
+  if (settings.addressSuggest === false) closeAddressSuggest();
   updateSettingValueLabels(settings);
 }
 
@@ -696,6 +826,10 @@ settingEls.downloadAskFilename.addEventListener('change', () => {
 });
 settingEls.autoUpdateCheck.addEventListener('change', () => {
   api.updateSettings({ autoUpdateCheck: settingEls.autoUpdateCheck.checked });
+});
+settingEls.addressSuggest.addEventListener('change', () => {
+  if (!settingEls.addressSuggest.checked) closeAddressSuggest();
+  api.updateSettings({ addressSuggest: settingEls.addressSuggest.checked });
 });
 
 // ---------- アップデートの控えめな通知 ----------
@@ -831,27 +965,141 @@ reloadButton.addEventListener('click', () => {
   else api.reload();
 });
 
+// ---------- アドレスバー補完 ----------
+// 履歴とブックマークから候補を出す。設定でオフにでき、
+// シークレットでは履歴候補を出さない。候補を選ばなければ従来通り。
+const addressSuggestBox = document.getElementById('address-suggest');
+let addressSuggestions = [];
+let addressSuggestIndex = -1;
+
+function closeAddressSuggest() {
+  if (addressSuggestBox.hidden && addressSuggestions.length === 0) return;
+  addressSuggestBox.hidden = true;
+  addressSuggestBox.replaceChildren();
+  addressSuggestions = [];
+  addressSuggestIndex = -1;
+  api.setAddressSuggestReserve(0);
+}
+
+function openAddressSuggestion(item) {
+  closeAddressSuggest();
+  addressDirty = false;
+  address.value = item.url;
+  api.go(item.url);
+  address.blur();
+}
+
+function renderAddressSuggest() {
+  addressSuggestBox.replaceChildren();
+  addressSuggestions.forEach((item, index) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'address-suggest-item' + (index === addressSuggestIndex ? ' selected' : '');
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', index === addressSuggestIndex ? 'true' : 'false');
+    if (item.favicon) {
+      const img = document.createElement('img');
+      img.className = 'address-suggest-icon';
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      img.src = item.favicon;
+      img.addEventListener('error', () => { img.remove(); });
+      row.appendChild(img);
+    }
+    const texts = document.createElement('span');
+    texts.className = 'address-suggest-texts';
+    const title = document.createElement('span');
+    title.className = 'address-suggest-title';
+    title.textContent = item.title || item.url;
+    const url = document.createElement('span');
+    url.className = 'address-suggest-url';
+    url.textContent = item.url;
+    texts.append(title, url);
+    row.appendChild(texts);
+    if (item.source === 'bookmark') {
+      const badge = document.createElement('span');
+      badge.className = 'address-suggest-badge';
+      badge.textContent = 'ブックマーク';
+      row.appendChild(badge);
+    }
+    // blurより先に拾い、アドレスバーのフォーカスを奪わない
+    row.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      openAddressSuggestion(item);
+    });
+    addressSuggestBox.appendChild(row);
+  });
+  addressSuggestBox.hidden = addressSuggestions.length === 0;
+  if (!addressSuggestBox.hidden) {
+    const rect = addressSuggestBox.getBoundingClientRect();
+    api.setAddressSuggestReserve(rect.bottom);
+  } else {
+    api.setAddressSuggestReserve(0);
+  }
+}
+
+function updateAddressSuggest() {
+  const settings = dataState.settings || {};
+  if (settings.addressSuggest === false || document.activeElement !== address) {
+    closeAddressSuggest();
+    return;
+  }
+  addressSuggestions = window.TamagoAddressSuggest.suggest(address.value, {
+    history: dataState.history,
+    bookmarks: dataState.bookmarks,
+    incognito,
+    enabled: settings.addressSuggest !== false,
+    limit: 8,
+  });
+  addressSuggestIndex = -1;
+  renderAddressSuggest();
+}
+
 document.getElementById('address-form').addEventListener('submit', (event) => {
   event.preventDefault();
+  const selected = addressSuggestions[addressSuggestIndex];
+  if (selected) {
+    openAddressSuggestion(selected);
+    return;
+  }
   if (!address.value.trim()) return; // 空Enterでは遷移しない
+  closeAddressSuggest();
   addressDirty = false;
   api.go(address.value);
   address.blur();
 });
-address.addEventListener('input', () => { addressDirty = true; });
+address.addEventListener('input', () => {
+  addressDirty = true;
+  updateAddressSuggest();
+});
 address.addEventListener('focus', () => address.select());
 address.addEventListener('blur', () => {
+  closeAddressSuggest();
   addressDirty = false;
   address.value = currentUrl; // 編集をやめたら現在のURLに戻す
 });
 address.addEventListener('keydown', (event) => {
+  if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && addressSuggestions.length > 0) {
+    event.preventDefault();
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    addressSuggestIndex = addressSuggestIndex < 0
+      ? (delta > 0 ? 0 : addressSuggestions.length - 1)
+      : (addressSuggestIndex + delta + addressSuggestions.length) % addressSuggestions.length;
+    renderAddressSuggest();
+    return;
+  }
   if (event.key === 'Escape') {
     event.stopPropagation();
+    if (!addressSuggestBox.hidden) {
+      closeAddressSuggest(); // まず候補だけ閉じる
+      return;
+    }
     addressDirty = false;
     address.value = currentUrl;
     address.blur();
   }
 });
+window.addEventListener('resize', closeAddressSuggest);
 
 // サイドバーの検索ピルは新しいタブで開く
 document.getElementById('sidebar-search').addEventListener('submit', (event) => {

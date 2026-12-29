@@ -19,6 +19,9 @@ contextBridge.exposeInMainWorld('browserAPI', {
   createTabWith: (input) => ipcRenderer.send('tab:create', input),
   closeTab: (id) => ipcRenderer.send('tab:close', id),
   activateTab: (id) => ipcRenderer.send('tab:activate', id),
+  tabContextAction: (id, action) => ipcRenderer.send('tab:context-action', id, action),
+  setTabMenuReserve: (rightEdge) => ipcRenderer.send('ui:tab-menu', rightEdge),
+  setAddressSuggestReserve: (bottomEdge) => ipcRenderer.send('ui:address-suggest', bottomEdge),
   go: (input) => ipcRenderer.send('nav:go', input),
   home: () => ipcRenderer.send('nav:home'),
   back: () => ipcRenderer.send('nav:back'),
@@ -51,6 +54,8 @@ contextBridge.exposeInMainWorld('browserAPI', {
   onFocusAddress: (callback) => ipcRenderer.on('ui:focus-address', () => callback()),
   onFocusFind: (callback) => ipcRenderer.on('ui:focus-find', () => callback()),
   onFindResult: (callback) => ipcRenderer.on('find:result', (_event, result) => callback(result)),
+  onToast: (callback) => ipcRenderer.on('ui:toast', (_event, text) => callback(text)),
+  onZoom: (callback) => ipcRenderer.on('ui:zoom', (_event, zoom) => callback(zoom)),
   onOpenPanel: (callback) => ipcRenderer.on('ui:open-panel', (_event, name) => callback(name)),
   onTogglePanel: (callback) => ipcRenderer.on('ui:toggle-panel', (_event, name) => callback(name)),
 });

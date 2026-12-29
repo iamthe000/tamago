@@ -361,6 +361,17 @@ function renderSettings() {
   box.appendChild(el('p', 'note',
     '文字サイズは新しく開くタブから効きます。設定はすぐに保存され、シークレットウィンドウと共通です（履歴は残りません）。'));
 
+  box.appendChild(el('h2', '', 'アドレスバー'));
+  const suggestRow = el('label', 'check-row');
+  const suggest = el('input');
+  suggest.type = 'checkbox';
+  suggest.checked = s.addressSuggest !== false;
+  suggest.addEventListener('change', () => updateSettingsNow({ addressSuggest: suggest.checked }));
+  suggestRow.append(suggest, el('span', '', 'URL入力の補完候補を表示する'));
+  box.appendChild(suggestRow);
+  box.appendChild(el('p', 'note',
+    '履歴とブックマークから候補を出します。シークレットウィンドウでは履歴候補は出しません。オフにすると候補は一切出ません。'));
+
   box.appendChild(el('h2', '', 'アップデート'));
   const autoRow = el('label', 'check-row');
   const auto = el('input');
