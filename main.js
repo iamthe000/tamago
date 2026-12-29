@@ -870,13 +870,40 @@ async function checkForUpdates() {
   }
 }
 
+let updateRestarting = false;
+
 function restartToUpdate() {
-  if (updateState.status !== 'ready') return;
+  if (updateState.status !== 'ready' || updateRestarting) return;
   const updater = getAutoUpdater();
   if (!updater) return;
+  updateRestarting = true;
+  // インストーラーが既存ファイルを書き換える前に、tamagoのプロセスを
+  // 全部終わらせる。ウィンドウやタブの子プロセスが残っていると
+  // 「ファイル作成エラー-Uninstall tamago.exe」で失敗することがある。
+  // まず保存を済ませてから、全ウィンドウを破棄する。
   flushHistory();
-  // ウィンドウのcloseでセッションも書かれる
-  updater.quitAndInstall();
+  for (const ctx of [...windows]) {
+    writeSession(ctx);
+    if (ctx.sessionSaveTimer) {
+      clearTimeout(ctx.sessionSaveTimer);
+      ctx.sessionSaveTimer = null;
+    }
+    for (const tab of ctx.tabs.values()) {
+      if (tab.view && !tab.view.webContents.isDestroyed()) {
+        tab.view.webContents.close();
+      }
+    }
+    if (ctx.win && !ctx.win.isDestroyed()) ctx.win.destroy();
+  }
+  // 子プロセスの終了を少し待ってからインストーラーを起動する。
+  // サイレント実行＋更新後に自動で再起動する形にして、
+  // インストーラー画面の操作待ちの間に競合しないようにする。
+  setTimeout(() => {
+    try {
+      app.releaseSingleInstanceLock();
+    } catch { /* 解放できなくても更新は続ける */ }
+    updater.quitAndInstall(true, true);
+  }, 500);
 }
 
 // 起動の少し後と、起動中は6時間ごとに確認する（設定でオフにできる）
@@ -2663,6 +2690,8 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   flushHistory();
+  // 更新再起動の途中は、インストーラー起動前に終了しない
+  if (updateRestarting) return;
   if (process.platform !== 'darwin') app.quit();
 });
 
