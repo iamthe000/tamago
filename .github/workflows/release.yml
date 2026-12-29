@@ -41,5 +41,8 @@ jobs:
       - name: GitHub Releaseに添付
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/tamago-Setup-*.exe
+          files: |
+            dist/tamago-Setup-*.exe
+            dist/latest.yml
+            dist/*.blockmap
           generate_release_notes: true
