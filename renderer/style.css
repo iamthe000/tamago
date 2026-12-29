@@ -541,7 +541,7 @@ body.sidebar-collapsed .tab-close { display: none; }
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: #fff;
+  background: var(--bg);
   border: 1.5px solid #222;
   border-radius: 26px;
   overflow: hidden;
@@ -745,10 +745,13 @@ body.sidebar-collapsed .tab-close { display: none; }
 #download-toast.failed { background: #f7d9d2; color: #6e2417; }
 #download-toast[hidden] { display: none; }
 
-/* WebContentsView がこの上に余白付きで重なる */
+/* WebContentsView がパネル内側いっぱいに重なる。Viewの角は
+   setBorderRadius(24px) で丸く切られるため、切り欠きから見える
+   この背景を、上部はトップバーのオリーブ、下部は卵色にして
+   枠とページの間に白い隙間が出ないようにする */
 #content {
   flex: 1;
-  background: #fff;
+  background: linear-gradient(to bottom, var(--topbar) 0 24px, var(--bg) 24px);
 }
 
 /* ---------- サイドバー下部のウィンドウ導線 ---------- */

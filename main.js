@@ -20,8 +20,11 @@ const SIDEBAR_COLLAPSED_WIDTH = 64;
 const PANEL_GAP = 14;
 const SIDE_PANEL_WIDTH = 300;
 const TOPBAR_HEIGHT = 42;
-const CONTENT_INSET_X = 8;
-const CONTENT_INSET_TOP = 6;
+// コンテンツパネルの枠線（1.5px）の内側いっぱいにViewを広げる。
+// 以前は内側に8pxの余白を持たせていたが、白い隙間として見えたため廃止。
+// 角は setBorderRadius で丸く切り、パネルの角丸（26px）に合わせる。
+const PANEL_BORDER_INSET = 2;
+const CONTENT_RADIUS = 24;
 
 // スタートページも tamago://newtab として配信する（実ファイルパスを見せない）
 const START_PAGE_BASE = 'tamago://newtab';
@@ -809,13 +812,13 @@ function layout(ctx) {
     + (ctx.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : settings.sidebarWidth)
     + PANEL_GAP;
   if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
-  x += CONTENT_INSET_X;
-  const y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT + CONTENT_INSET_TOP;
+  x += PANEL_BORDER_INSET;
+  const y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
   active.view.setBounds({
     x,
     y,
-    width: Math.max(0, width - x - OUTER_MARGIN - CONTENT_INSET_X),
-    height: Math.max(0, height - y - OUTER_MARGIN - CONTENT_INSET_X),
+    width: Math.max(0, width - x - OUTER_MARGIN - PANEL_BORDER_INSET),
+    height: Math.max(0, height - y - OUTER_MARGIN - PANEL_BORDER_INSET),
   });
 }
 
@@ -937,6 +940,11 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
       defaultFontSize: settings.fontSize,
     },
   });
+  // パネルの角丸に合わせてViewの角を丸く切る（Electron 33以降）。
+  // 切り欠き部分の背後は renderer 側の #content の背景で埋める。
+  if (typeof view.setBorderRadius === 'function') {
+    view.setBorderRadius(CONTENT_RADIUS);
+  }
   tab.view = view;
   tab.sleeping = false;
   tab.zoomApplied = false;
