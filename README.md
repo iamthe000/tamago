@@ -4,16 +4,40 @@ Electron製ブラウザ。卵色の背景に、白い角丸パネルとピル型
 左に縦タブ、上にアドレスバーだけのシンプルな構成。タイトルバーも自前で、
 卵色の背景と一体になっている。
 
-## 起動
+## インストール
+
+Node.js が必要。GitHub から直接インストールできる。
+
+```
+npm install -g github:iamthe000/tamago
+tamago
+```
+
+引数にURLを渡すと、そのページをタブで開く（複数可）。
+すでに起動しているときは、既存のウィンドウにタブが追加される。
+
+```
+tamago https://example.com
+```
+
+インストールせずに試すだけなら npx でも起動できる。
+
+```
+npx github:iamthe000/tamago
+```
+
+初回は Electron のダウンロードが入るのでそれなりに重い。
+WSL2 でも WSLg 経由でそのまま起動できる想定。
+
+## 起動（clone した場合）
 
 ```
 npm install
 npm start
 ```
 
-Node.js が必要。`npm install` で Electron が入る（初回はそれなりに重い）。
-WSL2 でも WSLg 経由でそのまま起動できる想定（プロジェクトは `/mnt/c/` ではなく
-WSL 側のホームに置くこと）。
+`npm install` で Electron が入る。WSL2 ではプロジェクトは `/mnt/c/` ではなく
+WSL 側のホームに置くこと。
 
 ## できること
 

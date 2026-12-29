@@ -1,14 +1,1 @@
-{
-  "description": "tamago - 縦タブのシンプルなElectronブラウザ",
-  "devDependencies": {
-    "electron": "^33.0.0"
-  },
-  "main": "main.js",
-  "name": "tamago",
-  "productName": "tamago",
-  "scripts": {
-    "start": "electron .",
-    "test": "node --test tests/typing.test.js tests/normalize-input.test.js"
-  },
-  "version": "0.1.0"
-}
+{"bin":{"tamago":"bin/tamago.js"},"dependencies":{"electron":"^33.0.0"},"description":"tamago - 縦タブのシンプルなElectronブラウザ","files":["main.js","preload.js","preload-internal.js","bin/","renderer/","pages/","README.md"],"main":"main.js","name":"tamago","productName":"tamago","scripts":{"start":"electron .","test":"node --test tests/typing.test.js tests/normalize-input.test.js"},"version":"0.1.0"}

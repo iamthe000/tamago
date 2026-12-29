@@ -1916,7 +1916,7 @@ function restoreTabs(ctx) {
   activateTab(ctx, created[activeIndex].id);
 }
 
-function createWindow({ incognito = false, restore = false } = {}) {
+function createWindow({ incognito = false, restore = false, initialUrls = [] } = {}) {
   const windowId = nextWindowId++;
   // シークレットは persist: を付けないパーティション＝メモリ上だけ。
   // ウィンドウごとに分けて、閉じたら中身を消す。
@@ -2012,8 +2012,12 @@ function createWindow({ incognito = false, restore = false } = {}) {
 
   if (restore && !incognito) {
     restoreTabs(ctx);
-  } else {
+  } else if (initialUrls.length === 0) {
     createTab(ctx, startPageUrl(ctx));
+  }
+  // コマンドラインで渡されたURLはタブで開く（最後のものをアクティブに）
+  for (const url of initialUrls) {
+    createTab(ctx, resolveInput(ctx, url));
   }
   return ctx;
 }
@@ -2434,17 +2438,37 @@ ipcMain.on('internal:typing-best', (event, result) => {
   sendDataState(true);
 });
 
+// コマンドライン引数から開くURLを取り出す。
+// argv は [electron, アプリのパス, ...引数] の形（パッケージ時は [実行ファイル, ...引数]）。
+// フラグ（- で始まるもの）は Electron 側のものとして無視する。
+function cliUrlsFromArgv(argv) {
+  const args = argv.slice(1);
+  if (args.length > 0) {
+    const first = args[0];
+    const isAppPath = first === __dirname
+      || first === '.'
+      || first.endsWith(`${path.sep}main.js`)
+      || first.endsWith('/main.js');
+    if (isAppPath) args.shift();
+  }
+  return args.filter((a) => typeof a === 'string' && a && !a.startsWith('-')).slice(0, 20);
+}
+
 // 多重起動すると同じuserDataを互いに上書きしてしまうため、
 // シングルインスタンスにして2回目の起動は既存ウィンドウを前面化する。
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 }
-app.on('second-instance', () => {
-  const ctx = [...windows].find((c) => c.win && !c.win.isDestroyed());
+app.on('second-instance', (_event, argv) => {
+  const ctx = [...windows].find((c) => c.win && !c.win.isDestroyed() && !c.incognito)
+    || [...windows].find((c) => c.win && !c.win.isDestroyed());
   if (ctx) {
     if (ctx.win.isMinimized()) ctx.win.restore();
     ctx.win.focus();
+    for (const url of cliUrlsFromArgv(argv)) {
+      createTab(ctx, resolveInput(ctx, url));
+    }
   }
 });
 
@@ -2455,7 +2479,7 @@ app.whenReady().then(() => {
   setupSessionHandlers(session.defaultSession, null);
   screen.on('display-metrics-changed', onDisplayMetricsChanged);
   setInterval(checkTabSleep, 30 * 1000);
-  createWindow({ restore: true });
+  createWindow({ restore: true, initialUrls: cliUrlsFromArgv(process.argv) });
 });
 
 app.on('window-all-closed', () => {
