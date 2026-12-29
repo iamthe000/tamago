@@ -47,11 +47,13 @@ api.onMode((mode) => {
 });
 
 // ---------- タブ ----------
+let knownTabIds = null; // 初回描画では弾ませず、後から増えたタブだけ弾ませる
 function renderTabs(state) {
   tabList.replaceChildren();
   for (const tab of state.tabs) {
     const el = document.createElement('div');
-    el.className = 'tab' + (tab.active ? ' active' : '') + (tab.sleeping ? ' sleeping' : '');
+    el.className = 'tab' + (tab.active ? ' active' : '') + (tab.sleeping ? ' sleeping' : '')
+      + (knownTabIds && !knownTabIds.has(tab.id) ? ' tab-new' : '');
     el.title = tab.sleeping ? `${tab.title}（休止中）` : tab.title;
 
     const icon = document.createElement('span');
@@ -113,6 +115,7 @@ function renderTabs(state) {
     tabList.appendChild(el);
   }
 
+  knownTabIds = new Set(state.tabs.map((tab) => tab.id));
   const active = state.tabs.find((tab) => tab.active);
   currentUrl = active ? active.url : '';
   if (state.activeId !== lastActiveId) {
@@ -160,6 +163,14 @@ const TAB_MENU_ITEMS = [
     label: 'キャッシュを削除して再読み込み',
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></svg>',
   },
+  { separator: true },
+  {
+    action: 'close-others',
+    label: 'これ以外のタブを閉じる',
+    // タブが1つだけのときは無効化する
+    disabledWhenSingleTab: true,
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="3"></rect><line x1="3" y1="3" x2="6" y2="6"></line><line x1="6" y1="3" x2="3" y2="6"></line><line x1="18" y1="3" x2="21" y2="6"></line><line x1="21" y1="3" x2="18" y2="6"></line><line x1="3" y1="18" x2="6" y2="21"></line><line x1="6" y1="18" x2="3" y2="21"></line><line x1="18" y1="18" x2="21" y2="21"></line><line x1="21" y1="18" x2="18" y2="21"></line></svg>',
+  },
   {
     action: 'copy-url',
     label: 'URLをコピー',
@@ -181,10 +192,19 @@ function closeTabMenu() {
 function openTabMenu(tabId, x, y) {
   tabMenuTargetId = tabId;
   tabMenu.replaceChildren();
+  const tabCount = tabList.querySelectorAll('.tab').length;
   for (const item of TAB_MENU_ITEMS) {
+    if (item.separator) {
+      const separator = document.createElement('div');
+      separator.className = 'tab-menu-separator';
+      separator.setAttribute('role', 'separator');
+      tabMenu.appendChild(separator);
+      continue;
+    }
     const button = document.createElement('button');
     button.className = 'tab-menu-item';
     button.setAttribute('role', 'menuitem');
+    if (item.disabledWhenSingleTab && tabCount <= 1) button.disabled = true;
     button.innerHTML = item.icon;
     const label = document.createElement('span');
     label.textContent = item.label;
@@ -223,7 +243,7 @@ tabList.addEventListener('scroll', closeTabMenu);
 window.addEventListener('resize', closeTabMenu);
 window.addEventListener('blur', closeTabMenu);
 tabMenu.addEventListener('keydown', (event) => {
-  const items = [...tabMenu.querySelectorAll('.tab-menu-item')];
+  const items = [...tabMenu.querySelectorAll('.tab-menu-item:not(:disabled)')];
   const index = items.indexOf(document.activeElement);
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault();
@@ -237,9 +257,15 @@ tabMenu.addEventListener('keydown', (event) => {
 // ---------- 短い通知とズーム表示 ----------
 const uiToast = document.getElementById('ui-toast');
 let uiToastTimer = null;
+function popAgain(el) {
+  el.classList.remove('pop-again');
+  void el.offsetWidth; // アニメーションを最初から再生させる
+  el.classList.add('pop-again');
+}
 api.onToast((text) => {
   uiToast.textContent = text;
   uiToast.hidden = false;
+  popAgain(uiToast);
   if (uiToastTimer) clearTimeout(uiToastTimer);
   uiToastTimer = setTimeout(() => { uiToast.hidden = true; }, 2000);
 });
@@ -249,6 +275,7 @@ let zoomPillTimer = null;
 api.onZoom((zoom) => {
   zoomPill.textContent = `${zoom.percent}%`;
   zoomPill.hidden = false;
+  popAgain(zoomPill);
   if (zoomPillTimer) clearTimeout(zoomPillTimer);
   zoomPillTimer = setTimeout(() => { zoomPill.hidden = true; }, 1200);
 });
@@ -702,6 +729,7 @@ const settingEls = {
   downloadAskFilename: document.getElementById('setting-download-ask'),
   autoUpdateCheck: document.getElementById('setting-auto-update'),
   addressSuggest: document.getElementById('setting-address-suggest'),
+  animations: document.getElementById('setting-animations'),
   homeUrl: document.getElementById('setting-home-url'),
 };
 
@@ -740,6 +768,10 @@ function renderSettings() {
     settingEls.addressSuggest.checked = settings.addressSuggest !== false;
   }
   if (settings.addressSuggest === false) closeAddressSuggest();
+  if (document.activeElement !== settingEls.animations) {
+    settingEls.animations.checked = settings.animations !== false;
+  }
+  document.body.classList.toggle('animations', settings.animations !== false);
   updateSettingValueLabels(settings);
 }
 
@@ -826,6 +858,10 @@ settingEls.downloadAskFilename.addEventListener('change', () => {
 });
 settingEls.autoUpdateCheck.addEventListener('change', () => {
   api.updateSettings({ autoUpdateCheck: settingEls.autoUpdateCheck.checked });
+});
+settingEls.animations.addEventListener('change', () => {
+  document.body.classList.toggle('animations', settingEls.animations.checked);
+  api.updateSettings({ animations: settingEls.animations.checked });
 });
 settingEls.addressSuggest.addEventListener('change', () => {
   if (!settingEls.addressSuggest.checked) closeAddressSuggest();

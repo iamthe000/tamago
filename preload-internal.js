@@ -34,6 +34,21 @@ if (location.protocol === 'tamago:' && isTopFrame) {
   });
 }
 
+// Ctrl+ホイール（トラックパッドのピンチも ctrlKey 付き wheel で来る）で
+// ページを拡大縮小する。main側の before-input-event はキーボード専用で
+// ホイールは届かないため、preloadで拾ってIPCで依頼する。
+// APIは公開しないので、ページ側からは呼べない。Ctrlなしのホイールは
+// 一切触らず、通常のスクロールを邪魔しない。内部ページでも効く。
+window.addEventListener('wheel', (event) => {
+  if (!event.ctrlKey && !event.metaKey) return;
+  if (!event.deltaY) return;
+  event.preventDefault();
+  event.stopPropagation();
+  // deltaMode: 0=ピクセル、1=行、2=ページ。ピクセル相当に揃える
+  const scale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1;
+  ipcRenderer.send('tab:wheel-zoom', event.deltaY * scale);
+}, { capture: true, passive: false });
+
 // Windows のパスキー橋渡し。https（または localhost）のトップフレーム
 // でだけ、最小限の invoke を公開する。メインワールド側シムが取り込んで
 // すぐ消す。origin の検証はメインプロセス側で送信元URLから行う。
