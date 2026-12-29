@@ -819,9 +819,21 @@ body.sidebar-collapsed .tab-close { display: none; }
   white-space: nowrap;
 }
 #ui-toast[hidden], #zoom-pill[hidden] { display: none; }
+#zoom-pill { cursor: pointer; gap: 7px; }
+#zoom-pill:hover { background: #fff3c4; }
+#zoom-pill-reset {
+  padding: 1px 8px;
+  border: 1px solid #c9b96a;
+  border-radius: 999px;
+  background: #fff;
+  font-size: 10.5px;
+}
+#zoom-pill-reset[hidden] { display: none; }
 
 /* タブ右クリックメニュー。白い角丸＋黒細枠＋卵色アクセント。
-   コンテンツViewに覆われないよう、表示中はmain側がコンテンツを寄せる */
+   コンテンツの上に重ねる透明オーバーレイの中で描くので、
+   メイン部分の位置・サイズは変わらない */
+body.tab-menu-overlay { background: transparent; display: block; }
 #tab-menu {
   position: fixed;
   z-index: 50;
@@ -1091,6 +1103,21 @@ body.sidebar-collapsed #sidebar-actions .icon-sunglasses { width: 30px; height: 
   60% { opacity: 1; transform: scale(1.06) translateY(-1px); }
   100% { opacity: 1; transform: scale(1) translateY(0); }
 }
+/* 起動時、トップバー（アドレスの暗めのバー）がコンテンツパネルの
+   下に潜った状態から上へ滑り出て定位置に収まる。レイアウトは動かさず
+   transformのみ。コンテンツView（ネイティブ）より下の描画なので、
+   潜っている間は自然に隠れる。起動時のみ（.startup-anim は一度だけ） */
+body.booting #topbar { transform: translateY(42px); }
+@keyframes topbar-slide-in {
+  from { transform: translateY(42px); }
+  to { transform: translateY(0); }
+}
+body.startup-anim #topbar {
+  position: relative;
+  z-index: 0;
+  animation: topbar-slide-in 400ms cubic-bezier(0.22, 0.9, 0.28, 1);
+}
+body.startup-anim #content { position: relative; z-index: 1; }
 body.animations .tab-new { animation: tab-pop 200ms cubic-bezier(0.34, 1.56, 0.64, 1); }
 body.animations .tab { transition: background-color 140ms ease, transform 140ms ease; }
 body.animations .tab:active { transform: scale(0.97); }
@@ -1123,6 +1150,7 @@ body.animations #side-panel:not([hidden]) {
   transform-origin: top left;
 }
 @media (prefers-reduced-motion: reduce) {
+  body.startup-anim #topbar { animation: none; }
   body.animations .tab-new,
   body.animations #tab-menu:not([hidden]),
   body.animations #address-suggest:not([hidden]),

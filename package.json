@@ -1,6 +1,6 @@
 {
   "name": "tamago",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "tamago - 縦タブのシンプルなElectronブラウザ",
   "author": "iamthe000",
   "main": "main.js",
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/typing.test.js tests/normalize-input.test.js tests/webauthn.test.js tests/update-guard.test.js tests/address-suggest.test.js",
+    "test": "node --test tests/typing.test.js tests/normalize-input.test.js tests/webauthn.test.js tests/update-guard.test.js tests/address-suggest.test.js tests/zoom.test.js",
     "icon": "python3 scripts/make-icon.py",
     "dist": "electron-builder --win nsis",
     "dist:dir": "electron-builder --dir"
@@ -26,7 +26,8 @@
     "bin/",
     "renderer/",
     "pages/",
-    "README.md"
+    "README.md",
+    "zoom.js"
   ],
   "dependencies": {
     "electron": "^33.0.0",
@@ -50,7 +51,8 @@
       "webauthn-common.js",
       "webauthn-shim.js",
       "webauthn-win.js",
-      "update-guard.js"
+      "update-guard.js",
+      "zoom.js"
     ],
     "directories": {
       "buildResources": "build",

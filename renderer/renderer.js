@@ -141,118 +141,26 @@ function renderTabs(state) {
 }
 
 // ---------- タブ右クリックメニュー ----------
-const tabMenu = document.getElementById('tab-menu');
-const TAB_MENU_ITEMS = [
-  {
-    action: 'new-tab',
-    label: '新規タブ',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>',
-  },
-  {
-    action: 'new-window',
-    label: '新規ウィンドウ',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="13" height="13" rx="3"></rect><path d="M16.5 8.5 h1 a3 3 0 0 1 3 3 v7 a3 3 0 0 1-3 3 h-7 a3 3 0 0 1-3-3 v-1"></path></svg>',
-  },
-  {
-    action: 'reload',
-    label: '再読み込み',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline></svg>',
-  },
-  {
-    action: 'reload-no-cache',
-    label: 'キャッシュを削除して再読み込み',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></svg>',
-  },
-  { separator: true },
-  {
-    action: 'close-others',
-    label: 'これ以外のタブを閉じる',
-    // タブが1つだけのときは無効化する
-    disabledWhenSingleTab: true,
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="3"></rect><line x1="3" y1="3" x2="6" y2="6"></line><line x1="6" y1="3" x2="3" y2="6"></line><line x1="18" y1="3" x2="21" y2="6"></line><line x1="21" y1="3" x2="18" y2="6"></line><line x1="3" y1="18" x2="6" y2="21"></line><line x1="6" y1="18" x2="3" y2="21"></line><line x1="18" y1="18" x2="21" y2="21"></line><line x1="21" y1="18" x2="18" y2="21"></line></svg>',
-  },
-  {
-    action: 'copy-url',
-    label: 'URLをコピー',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5 v-2 a2.5 2.5 0 0 0-2.5-2.5 h-6 A2.5 2.5 0 0 0 4.5 6.5 v6 a2.5 2.5 0 0 0 2.5 2.5 h1.5"></path></svg>',
-  },
-];
+// メニュー自体はmain側がコンテンツの上に重ねる透明オーバーレイで出す
+// （メイン部分をずらさないため）。ここでは対象タブに目印を付けて開くだけ。
 let tabMenuTargetId = null;
 
-function closeTabMenu() {
-  if (tabMenu.hidden) return;
-  tabMenu.hidden = true;
+function clearTabMenuTarget() {
   tabMenuTargetId = null;
   for (const el of tabList.querySelectorAll('.tab.menu-target')) {
     el.classList.remove('menu-target');
   }
-  api.setTabMenuReserve(0);
 }
 
 function openTabMenu(tabId, x, y) {
   tabMenuTargetId = tabId;
-  tabMenu.replaceChildren();
-  const tabCount = tabList.querySelectorAll('.tab').length;
-  for (const item of TAB_MENU_ITEMS) {
-    if (item.separator) {
-      const separator = document.createElement('div');
-      separator.className = 'tab-menu-separator';
-      separator.setAttribute('role', 'separator');
-      tabMenu.appendChild(separator);
-      continue;
-    }
-    const button = document.createElement('button');
-    button.className = 'tab-menu-item';
-    button.setAttribute('role', 'menuitem');
-    if (item.disabledWhenSingleTab && tabCount <= 1) button.disabled = true;
-    button.innerHTML = item.icon;
-    const label = document.createElement('span');
-    label.textContent = item.label;
-    button.appendChild(label);
-    button.addEventListener('click', () => {
-      const targetId = tabMenuTargetId;
-      closeTabMenu();
-      if (targetId !== null) api.tabContextAction(targetId, item.action);
-    });
-    tabMenu.appendChild(button);
-  }
   for (const el of tabList.querySelectorAll('.tab')) {
     el.classList.toggle('menu-target', Number(el.dataset.tabId) === tabId);
   }
-  tabMenu.hidden = false;
-  // 画面端で切れない位置に置く
-  const rect = tabMenu.getBoundingClientRect();
-  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
-  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
-  tabMenu.style.left = `${left}px`;
-  tabMenu.style.top = `${top}px`;
-  // コンテンツViewに覆われないよう、メニュー右端まで場所を空けてもらう
-  api.setTabMenuReserve(left + rect.width);
-  const first = tabMenu.querySelector('.tab-menu-item');
-  if (first) first.focus();
+  api.openTabMenu(tabId, x, y);
 }
 
-// 外側クリック・右クリック・スクロール・リサイズ・フォーカス喪失で閉じる
-document.addEventListener('pointerdown', (event) => {
-  if (!tabMenu.hidden && !tabMenu.contains(event.target)) closeTabMenu();
-}, true);
-document.addEventListener('contextmenu', (event) => {
-  if (!tabMenu.hidden && !event.target.closest('.tab')) closeTabMenu();
-}, true);
-tabList.addEventListener('scroll', closeTabMenu);
-window.addEventListener('resize', closeTabMenu);
-window.addEventListener('blur', closeTabMenu);
-tabMenu.addEventListener('keydown', (event) => {
-  const items = [...tabMenu.querySelectorAll('.tab-menu-item:not(:disabled)')];
-  const index = items.indexOf(document.activeElement);
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault();
-    const next = event.key === 'ArrowDown'
-      ? items[(index + 1) % items.length]
-      : items[(index - 1 + items.length) % items.length];
-    if (next) next.focus();
-  }
-});
+api.onTabMenuClosed(clearTabMenuTarget);
 
 // ---------- 短い通知とズーム表示 ----------
 const uiToast = document.getElementById('ui-toast');
@@ -271,14 +179,22 @@ api.onToast((text) => {
 });
 
 const zoomPill = document.getElementById('zoom-pill');
+const zoomPillPercent = document.getElementById('zoom-pill-percent');
+const zoomPillReset = document.getElementById('zoom-pill-reset');
 let zoomPillTimer = null;
 api.onZoom((zoom) => {
-  zoomPill.textContent = `${zoom.percent}%`;
+  zoomPillPercent.textContent = `${zoom.percent}%`;
+  // 既定値でないときだけ「100%に戻す」を併記し、クリックで戻せるようにする
+  zoomPillReset.hidden = Boolean(zoom.isDefault);
+  zoomPillReset.textContent = `${zoom.defaultPercent || 100}%に戻す`;
+  zoomPill.title = zoom.isDefault ? '' : `クリックで${zoom.defaultPercent || 100}%に戻す`;
   zoomPill.hidden = false;
   popAgain(zoomPill);
   if (zoomPillTimer) clearTimeout(zoomPillTimer);
-  zoomPillTimer = setTimeout(() => { zoomPill.hidden = true; }, 1200);
+  // クリックできるよう、少し長めに出しておく
+  zoomPillTimer = setTimeout(() => { zoomPill.hidden = true; }, 2500);
 });
+zoomPill.addEventListener('click', () => api.resetZoom());
 
 // ---------- サイドバー格納 ----------
 function setSidebarCollapsed(collapsed) {
@@ -335,8 +251,9 @@ api.onTogglePanel((name) => togglePanel(name));
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
-  if (!tabMenu.hidden) {
-    closeTabMenu();
+  if (tabMenuTargetId !== null) {
+    api.closeTabMenu();
+    clearTabMenuTarget();
     return;
   }
   const active = document.activeElement;
@@ -965,6 +882,15 @@ api.onDataState((state) => {
   updateDownloadIndicator(state.downloads);
   renderIfChanged('history', state.history, renderHistory);
   renderIfChanged('settings', state.settings, renderSettings);
+  if (document.body.classList.contains('booting')) {
+    // 起動時だけ、トップバーがコンテンツパネルの下から滑り出てくる。
+    // アニメーション設定オフのときは最初から定位置に出す。
+    document.body.classList.remove('booting');
+    if (state.settings && state.settings.animations !== false) {
+      document.body.classList.add('startup-anim');
+      setTimeout(() => document.body.classList.remove('startup-anim'), 600);
+    }
+  }
   renderUpdatePill(state.update);
 });
 

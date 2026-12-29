@@ -4,6 +4,7 @@ const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { shimSource: passkeyShimSource } = require('./webauthn-shim');
 const { installerSizeBytes, requiredStorage, evaluateStorage } = require('./update-guard');
+const { nextWheelZoom } = require('./zoom');
 
 app.setName('tamago');
 
@@ -1114,9 +1115,6 @@ function layout(ctx) {
     + (ctx.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : settings.sidebarWidth)
     + PANEL_GAP;
   if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
-  // タブ右クリックメニューはrenderer描画なので、コンテンツViewに
-  // 覆われないようメニューの右端までコンテンツを寄せる
-  if (ctx.tabMenuRight) x = Math.max(x, ctx.tabMenuRight + PANEL_GAP);
   x += PANEL_BORDER_INSET;
   let y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
   // アドレスバー補完もrenderer描画なので、下端までコンテンツを寄せる
@@ -1536,6 +1534,13 @@ function attachActiveView(ctx) {
     ctx.win.contentView.addChildView(active.view);
   }
   layout(ctx);
+  // メニュー表示中ならオーバーレイを最前面に戻す（コンテンツに埋もれさせない）
+  if (ctx.tabMenuTargetId !== null && ctx.tabMenuView
+    && children.includes(ctx.tabMenuView)
+    && children[children.length - 1] !== ctx.tabMenuView) {
+    ctx.win.contentView.removeChildView(ctx.tabMenuView);
+    ctx.win.contentView.addChildView(ctx.tabMenuView);
+  }
 }
 
 function activateTab(ctx, id) {
@@ -1730,7 +1735,11 @@ function setTabZoom(ctx, tab, factor) {
   tab.zoomFactor = Math.abs(clamped - settings.defaultZoom) < 0.001 ? null : clamped;
   tab.view.webContents.setZoomFactor(clamped);
   if (ctx.win && !ctx.win.isDestroyed()) {
-    ctx.win.webContents.send('ui:zoom', { percent: Math.round(clamped * 100) });
+    ctx.win.webContents.send('ui:zoom', {
+      percent: Math.round(clamped * 100),
+      defaultPercent: Math.round(settings.defaultZoom * 100),
+      isDefault: tab.zoomFactor === null,
+    });
   }
 }
 
@@ -1793,18 +1802,20 @@ function attachShortcuts(ctx, wc) {
       event.preventDefault();
       const active = activeTab();
       if (active && active.view) {
+        active.zoomSnapped = false;
         setTabZoom(ctx, active, active.view.webContents.getZoomFactor() + 0.1);
       }
     } else if (mod && key === '-') {
       event.preventDefault();
       const active = activeTab();
       if (active && active.view) {
+        active.zoomSnapped = false;
         setTabZoom(ctx, active, active.view.webContents.getZoomFactor() - 0.1);
       }
     } else if (mod && key === '0') {
       event.preventDefault();
       const active = activeTab();
-      if (active && active.view) setTabZoom(ctx, active, settings.defaultZoom);
+      if (active && active.view) { active.zoomSnapped = false; setTabZoom(ctx, active, settings.defaultZoom); }
     } else if (input.control && key === 'tab') {
       event.preventDefault();
       cycleTab(ctx, input.shift ? -1 : 1);
@@ -2278,7 +2289,8 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     activeTabId: null,
     sidePanelOpen: false,
     sidebarCollapsed: false,
-    tabMenuRight: 0,
+    tabMenuView: null, // タブ右クリックメニューの透明オーバーレイ
+    tabMenuTargetId: null,
     closedTabs: [],
     downloads: [], // シークレット用（メモリ上だけ）
     pseudoMaximized: false,
@@ -2327,8 +2339,9 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     layout(ctx);
     sendMaximized(ctx);
   });
-  ctx.win.on('resize', () => trackWindowBounds(ctx));
-  ctx.win.on('move', () => trackWindowBounds(ctx));
+  ctx.win.on('resize', () => { closeTabMenu(ctx); trackWindowBounds(ctx); });
+  ctx.win.on('move', () => { closeTabMenu(ctx); trackWindowBounds(ctx); });
+  ctx.win.on('blur', () => closeTabMenu(ctx));
   ctx.win.on('restore', () => { attachActiveView(ctx); sendMaximized(ctx); });
   ctx.win.on('focus', () => attachActiveView(ctx));
   ctx.win.on('close', () => {
@@ -2410,6 +2423,72 @@ function reloadTab(ctx, tab, { ignoreCache = false } = {}) {
   }
 }
 
+// メニューはコンテンツViewの上に重ねる透明オーバーレイViewで出す。
+// 以前はrenderer描画のメニューに合わせてコンテンツを右へ寄せていたが、
+// メイン部分がずれて見えるため廃止した。オーバーレイが全面を覆うので
+// メニュー外のクリックがページに届くこともない。
+function ensureTabMenuView(ctx) {
+  if (ctx.tabMenuView && !ctx.tabMenuView.webContents.isDestroyed()) {
+    return ctx.tabMenuView;
+  }
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      ...(ctx.partition ? { partition: ctx.partition } : {}),
+    },
+  });
+  view.setBackgroundColor('#00000000');
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (event, targetUrl) => {
+    if (!targetUrl.startsWith('file://')) event.preventDefault();
+  });
+  wc.on('blur', () => closeTabMenu(ctx));
+  ctx.tabMenuView = view;
+  ctx.tabMenuReady = wc.loadFile(path.join(__dirname, 'renderer', 'tab-menu.html'))
+    .catch(() => {});
+  return view;
+}
+
+async function openTabMenu(ctx, tabId, x, y) {
+  if (!ctx.win || ctx.win.isDestroyed() || !ctx.tabs.has(tabId)) return;
+  const view = ensureTabMenuView(ctx);
+  ctx.tabMenuTargetId = tabId;
+  const [width, height] = ctx.win.getContentSize();
+  view.setBounds({ x: 0, y: 0, width, height });
+  const children = ctx.win.contentView.children;
+  if (children.includes(view)) ctx.win.contentView.removeChildView(view);
+  ctx.win.contentView.addChildView(view); // 最前面へ
+  await ctx.tabMenuReady;
+  // 読み込み待ちの間に閉じられた／対象が変わっていたら何もしない
+  if (ctx.tabMenuTargetId !== tabId || !ctx.win || ctx.win.isDestroyed()) return;
+  view.webContents.send('tab-menu:init', {
+    x: Number(x) || 0,
+    y: Number(y) || 0,
+    tabCount: ctx.tabs.size,
+    animations: settings.animations !== false,
+    incognito: ctx.incognito,
+    activeTabColor: settings.activeTabColor,
+  });
+  view.webContents.focus();
+}
+
+function closeTabMenu(ctx) {
+  if (!ctx || ctx.tabMenuTargetId === null) return;
+  ctx.tabMenuTargetId = null;
+  if (ctx.win && !ctx.win.isDestroyed() && ctx.tabMenuView
+    && ctx.win.contentView.children.includes(ctx.tabMenuView)) {
+    ctx.win.contentView.removeChildView(ctx.tabMenuView);
+  }
+  if (ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('tab-menu:closed');
+    ctx.win.webContents.focus();
+  }
+}
+
 async function tabContextAction(ctx, id, action) {
   const tab = ctx.tabs.get(id);
   if (!tab) return;
@@ -2458,7 +2537,7 @@ ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   // UIが再読み込みされたら、main側のパネル/格納状態も初期に戻してずれないようにする
   ctx.sidePanelOpen = false;
   ctx.sidebarCollapsed = false;
-  ctx.tabMenuRight = 0;
+  closeTabMenu(ctx);
   ctx.win.webContents.send('window:mode', { incognito: ctx.incognito });
   // タブはUIの読み込み完了前に作られるため、UI側が後から前面に来て
   // コンテンツを覆う競合があり得る。準備完了時点で付け直して最前面にする。
@@ -2506,16 +2585,54 @@ ipcMain.on('tab:wheel-zoom', (event, deltaY) => {
     );
     if (tab) {
       // deltaYは下スクロールで正＝縮小。1ノッチ（約100）で約16%変わり、
-      // ピンチの細かい刻みでも滑らかに追従する
-      setTabZoom(ctx, tab, event.sender.getZoomFactor() * Math.exp(-delta * 0.0015));
+      // ピンチの細かい刻みでも滑らかに追従する。既定値（通常100%）の
+      // 近くを通ったらぴったり吸着し、回し続けたら抜けられる（zoom.js）
+      const next = nextWheelZoom({
+        current: event.sender.getZoomFactor(),
+        delta,
+        defaultZoom: settings.defaultZoom,
+        snapped: Boolean(tab.zoomSnapped),
+        accumulatedDelta: tab.zoomSnapDelta || 0,
+      });
+      tab.zoomSnapped = next.snapped;
+      tab.zoomSnapDelta = next.accumulatedDelta;
+      setTabZoom(ctx, tab, next.factor);
       return;
     }
   }
 });
-ipcMain.on('ui:tab-menu', (event, rightEdge) => withCtx(event, (ctx) => {
-  const value = Number(rightEdge);
-  ctx.tabMenuRight = Number.isFinite(value) && value > 0 ? Math.ceil(value) : 0;
-  layout(ctx);
+ipcMain.on('ui:tab-menu-open', (event, tabId, x, y) => withCtx(event, (ctx) => {
+  openTabMenu(ctx, tabId, x, y);
+}));
+// オーバーレイ側からの操作は、送信元がそのウィンドウのメニューView
+// であることを確認してから受ける
+function withTabMenuCtx(event, fn) {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return;
+  for (const ctx of windows) {
+    if (ctx.tabMenuView && !ctx.tabMenuView.webContents.isDestroyed()
+      && ctx.tabMenuView.webContents === event.sender) {
+      fn(ctx);
+      return;
+    }
+  }
+}
+ipcMain.on('ui:tab-menu-action', (event, action) => withTabMenuCtx(event, (ctx) => {
+  const targetId = ctx.tabMenuTargetId;
+  closeTabMenu(ctx);
+  if (targetId !== null) tabContextAction(ctx, targetId, String(action || ''));
+}));
+ipcMain.on('ui:tab-menu-close', (event) => {
+  // UI側からもオーバーレイ側からも閉じられる
+  let handled = false;
+  withTabMenuCtx(event, (ctx) => { handled = true; closeTabMenu(ctx); });
+  if (!handled) withCtx(event, (ctx) => closeTabMenu(ctx));
+});
+ipcMain.on('nav:zoom-reset', (event) => withCtx(event, (ctx) => {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (active && active.view) {
+    active.zoomSnapped = false;
+    setTabZoom(ctx, active, settings.defaultZoom);
+  }
 }));
 ipcMain.on('ui:address-suggest', (event, bottomEdge) => withCtx(event, (ctx) => {
   const value = Number(bottomEdge);
