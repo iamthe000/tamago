@@ -559,6 +559,9 @@ function renderAbout() {
     latest: '最新版です。',
     downloading: `新しいバージョン ${update.version || ''} をダウンロード中… ${update.percent || 0}%`,
     ready: `新しいバージョン ${update.version || ''} の準備ができました。再起動すると更新されます。`,
+    storage: `空き容量不足のため、新しいバージョン ${update.version || ''} への更新を保留しています。`
+      + `必要 ${formatBytes(update.storageRequiredBytes)} / 空き ${formatBytes(update.storageFreeBytes)}。`
+      + '空き容量を確保して「更新を確認」を押すと再開します。',
     error: '更新の確認に失敗しました。ネットワークを確認して、もう一度試してください。',
     unsupported: 'この実行形式（npm版・開発実行）では自動アップデートは使えません。インストーラー版で使えます。',
   }[update.status] || 'まだ確認していません。';
