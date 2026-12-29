@@ -6,6 +6,16 @@ Electron製ブラウザ。卵色の背景に、白い角丸パネルとピル型
 
 ## インストール
 
+Windows ならインストーラー版が簡単。
+[Releases](https://github.com/iamthe000/tamago/releases) から
+`tamago-Setup-*.exe` をダウンロードして実行するだけ。Node.js は不要。
+
+コード署名をしていないので、実行時に SmartScreen の警告
+（「WindowsによってPCが保護されました」）が出る場合がある。
+その場合は「詳細情報」→「実行」で進められる。
+
+### npm 版
+
 Node.js が必要。GitHub から直接インストールできる。
 
 ```
