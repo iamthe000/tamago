@@ -1,6 +1,6 @@
 {
   "name": "tamago",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "tamago - 縦タブのシンプルなElectronブラウザ",
   "author": "iamthe000",
   "main": "main.js",
@@ -25,7 +25,8 @@
     "README.md"
   ],
   "dependencies": {
-    "electron": "^33.0.0"
+    "electron": "^33.0.0",
+    "electron-updater": "^6.3.9"
   },
   "devDependencies": {
     "electron-builder": "^24.13.3"
@@ -46,6 +47,13 @@
       "buildResources": "build",
       "output": "dist"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "iamthe000",
+        "repo": "tamago"
+      }
+    ],
     "win": {
       "target": [
         {

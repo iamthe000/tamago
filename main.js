@@ -113,6 +113,8 @@ const DEFAULT_SETTINGS = {
   // ページ
   defaultZoom: 1,
   fontSize: 16,
+  // 自動アップデート確認（インストーラー版のみ。npm版では確認しない）
+  autoUpdateCheck: true,
 };
 
 function clampNumber(value, min, max, fallback) {
@@ -160,6 +162,8 @@ function sanitizeSettings(raw) {
     : false;
   out.defaultZoom = clampNumber(src.defaultZoom, 0.5, 2, DEFAULT_SETTINGS.defaultZoom);
   out.fontSize = Math.round(clampNumber(src.fontSize, 12, 20, DEFAULT_SETTINGS.fontSize));
+  // 明示的にオフにしたときだけ止める（未保存の旧設定では既定オン）
+  out.autoUpdateCheck = src.autoUpdateCheck !== false;
   return out;
 }
 
@@ -209,6 +213,11 @@ let downloads = []; // 通常ウィンドウのダウンロード記録
 let typingBest = null; // タイピングゲームのベスト { score, accuracy, wpm, date }
 const downloadItems = new Map(); // id -> { item, ctx, entry }
 let nextDataId = 1;
+
+// 自動アップデートの状態。status:
+// 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error' | 'unsupported'
+// unsupported は npm版・開発実行など、パッケージ版でないとき。
+let updateState = { status: 'idle', version: '', percent: 0 };
 
 function loadData() {
   settings = sanitizeSettings(readJson('settings.json', {}));
@@ -704,6 +713,7 @@ function dataStateFor(ctx, host = null) {
     windowId: ctx.id,
     incognito: ctx.incognito,
     typingBest: ctx.incognito ? null : typingBest,
+    update: updateState,
     passkey: passkeyStatus(),
     versions: {
       tamago: app.getVersion(),
@@ -728,7 +738,7 @@ function dataStateFor(ctx, host = null) {
   if (host === 'bookmarks') return { ...base, bookmarks };
   if (host === 'downloads') return { ...base, downloads: full.downloads };
   if (host === 'about' || host === 'version') {
-    return { ...base, passkey: full.passkey, versions: full.versions };
+    return { ...base, passkey: full.passkey, versions: full.versions, update: full.update };
   }
   if (host === 'typing') return { ...base, typingBest: full.typingBest };
   return base;
@@ -757,6 +767,109 @@ function sendDataState(immediate = false) {
   } else if (!dataSendTimer) {
     dataSendTimer = setTimeout(send, 200);
   }
+}
+
+// ---------- 自動アップデート ----------
+// electron-updater + GitHub Releases。インストーラー版（パッケージ版）
+// でだけ動かす。npm版・開発実行では確認自体をしないので、
+// electron-updater の読み込みもパッケージ版のときだけにする。
+// 新版は自動でダウンロードし、トップバーの小さいピルと
+// tamago://about で知らせる。再起動はユーザーが押したときだけ。
+let autoUpdater = null;
+let updateCheckInFlight = false;
+
+function setUpdateState(patch) {
+  updateState = { ...updateState, ...patch };
+  sendDataState(true);
+}
+
+function getAutoUpdater() {
+  if (autoUpdater) return autoUpdater;
+  if (!app.isPackaged) return null;
+  try {
+    ({ autoUpdater } = require('electron-updater'));
+  } catch (error) {
+    diag('updater-load-failed', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+    return null;
+  }
+  autoUpdater.autoDownload = true;
+  // 終了時に勝手に当てない。「再起動して更新」を押したときだけ
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.on('checking-for-update', () => setUpdateState({ status: 'checking' }));
+  autoUpdater.on('update-available', (info) => {
+    setUpdateState({ status: 'downloading', version: String(info.version || ''), percent: 0 });
+  });
+  autoUpdater.on('update-not-available', () => {
+    setUpdateState({ status: 'latest', version: '', percent: 0 });
+  });
+  autoUpdater.on('download-progress', (progress) => {
+    setUpdateState({
+      status: 'downloading',
+      percent: Math.max(0, Math.min(100, Math.round(progress.percent || 0))),
+    });
+  });
+  autoUpdater.on('update-downloaded', (info) => {
+    setUpdateState({ status: 'ready', version: String(info.version || ''), percent: 100 });
+  });
+  autoUpdater.on('error', (error) => {
+    // オフライン等で確認に失敗しても騒がしくしない。about表示とログだけ
+    diag('updater-error', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+    if (updateState.status !== 'ready') setUpdateState({ status: 'error', percent: 0 });
+  });
+  return autoUpdater;
+}
+
+async function checkForUpdates() {
+  if (!app.isPackaged) {
+    setUpdateState({ status: 'unsupported', version: '', percent: 0 });
+    return;
+  }
+  if (updateCheckInFlight
+    || updateState.status === 'downloading'
+    || updateState.status === 'ready') return;
+  const updater = getAutoUpdater();
+  if (!updater) {
+    setUpdateState({ status: 'error', percent: 0 });
+    return;
+  }
+  updateCheckInFlight = true;
+  try {
+    await updater.checkForUpdates();
+  } catch (error) {
+    diag('updater-check-failed', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+    if (updateState.status !== 'ready') setUpdateState({ status: 'error', percent: 0 });
+  } finally {
+    updateCheckInFlight = false;
+  }
+}
+
+function restartToUpdate() {
+  if (updateState.status !== 'ready') return;
+  const updater = getAutoUpdater();
+  if (!updater) return;
+  flushHistory();
+  // ウィンドウのcloseでセッションも書かれる
+  updater.quitAndInstall();
+}
+
+// 起動の少し後と、起動中は6時間ごとに確認する（設定でオフにできる）
+function scheduleUpdateChecks() {
+  if (!app.isPackaged) {
+    updateState = { status: 'unsupported', version: '', percent: 0 };
+    return;
+  }
+  setTimeout(() => {
+    if (settings.autoUpdateCheck) checkForUpdates();
+  }, 10 * 1000);
+  setInterval(() => {
+    if (settings.autoUpdateCheck) checkForUpdates();
+  }, 6 * 60 * 60 * 1000);
 }
 
 // ---------- セッション（タブ復元） ----------
@@ -2296,6 +2409,8 @@ function clearDownloadDir() {
   sendDataState(true);
 }
 ipcMain.on('settings:clear-download-dir', (event) => withCtx(event, () => clearDownloadDir()));
+ipcMain.on('update:check', (event) => withCtx(event, () => checkForUpdates()));
+ipcMain.on('update:restart', (event) => withCtx(event, () => restartToUpdate()));
 
 // ---------- 内部ページ（tamago://）用IPC ----------
 // 送信元が tamago:// を表示中のタブのメインフレームであることを毎回確認する。
@@ -2318,8 +2433,8 @@ const INTERNAL_API_ALLOW = {
   history: ['getState', 'open', 'removeHistory', 'clearHistory'],
   bookmarks: ['getState', 'open', 'addBookmark', 'removeBookmark'],
   downloads: ['getState', 'open', 'downloadOpenFolder', 'downloadOpenFile', 'downloadCancel', 'downloadClearFinished'],
-  about: ['getState', 'open'],
-  version: ['getState', 'open'],
+  about: ['getState', 'open', 'checkUpdate', 'restartUpdate'],
+  version: ['getState', 'open', 'checkUpdate', 'restartUpdate'],
   newtab: ['getState', 'open'],
   typing: ['getState', 'typingBest'],
   error: ['getState', 'open'],
@@ -2422,6 +2537,12 @@ ipcMain.on('internal:download-clear-finished', (event) => {
   }
   sendDataState(true);
 });
+ipcMain.on('internal:check-update', (event) => {
+  if (internalAllowed(event, 'checkUpdate')) checkForUpdates();
+});
+ipcMain.on('internal:restart-update', (event) => {
+  if (internalAllowed(event, 'restartUpdate')) restartToUpdate();
+});
 ipcMain.on('internal:typing-best', (event, result) => {
   const ctx = internalAllowed(event, 'typingBest');
   if (!ctx || ctx.incognito) return; // シークレットでは保存しない
@@ -2480,6 +2601,7 @@ app.whenReady().then(() => {
   screen.on('display-metrics-changed', onDisplayMetricsChanged);
   setInterval(checkTabSleep, 30 * 1000);
   createWindow({ restore: true, initialUrls: cliUrlsFromArgv(process.argv) });
+  scheduleUpdateChecks();
 });
 
 app.on('window-all-closed', () => {

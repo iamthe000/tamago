@@ -361,6 +361,17 @@ function renderSettings() {
   box.appendChild(el('p', 'note',
     '文字サイズは新しく開くタブから効きます。設定はすぐに保存され、シークレットウィンドウと共通です（履歴は残りません）。'));
 
+  box.appendChild(el('h2', '', 'アップデート'));
+  const autoRow = el('label', 'check-row');
+  const auto = el('input');
+  auto.type = 'checkbox';
+  auto.checked = s.autoUpdateCheck !== false;
+  auto.addEventListener('change', () => updateSettingsNow({ autoUpdateCheck: auto.checked }));
+  autoRow.append(auto, el('span', '', '自動でアップデートを確認する'));
+  box.appendChild(autoRow);
+  box.appendChild(el('p', 'note',
+    'インストーラー版だけの機能です。新版は自動でダウンロードし、再起動はボタンを押したときだけ行います。状態の確認と手動チェックは tamago://about から。'));
+
   box.appendChild(el('h2', '', '初期化'));
   const reset = el('button', 'pill-button', '設定を初期化する');
   reset.type = 'button';
@@ -539,6 +550,35 @@ function renderAbout() {
   }
   box.appendChild(table);
   box.appendChild(el('p', 'note', '縦タブのシンプルなブラウザ。卵色の背景に、白い角丸パネルとピル型の縦タブ。'));
+
+  box.appendChild(el('h2', '', 'アップデート'));
+  const update = state.update || {};
+  const updateText = {
+    idle: 'まだ確認していません。',
+    checking: '更新を確認しています…',
+    latest: '最新版です。',
+    downloading: `新しいバージョン ${update.version || ''} をダウンロード中… ${update.percent || 0}%`,
+    ready: `新しいバージョン ${update.version || ''} の準備ができました。再起動すると更新されます。`,
+    error: '更新の確認に失敗しました。ネットワークを確認して、もう一度試してください。',
+    unsupported: 'この実行形式（npm版・開発実行）では自動アップデートは使えません。インストーラー版で使えます。',
+  }[update.status] || 'まだ確認していません。';
+  box.appendChild(el('p', 'note', updateText));
+  const updateRow = el('div');
+  updateRow.style.display = 'flex';
+  updateRow.style.gap = '8px';
+  updateRow.style.flexWrap = 'wrap';
+  if (update.status === 'ready') {
+    const restart = el('button', 'pill-button primary', '再起動して更新');
+    restart.type = 'button';
+    restart.addEventListener('click', () => window.tamagoAPI.restartToUpdate());
+    updateRow.appendChild(restart);
+  }
+  const check = el('button', 'pill-button', '更新を確認');
+  check.type = 'button';
+  check.disabled = update.status === 'checking' || update.status === 'downloading';
+  check.addEventListener('click', () => window.tamagoAPI.checkForUpdates());
+  updateRow.appendChild(check);
+  box.appendChild(updateRow);
   const passkey = state.passkey || {};
   box.appendChild(el('h2', '', 'パスキー（WebAuthn）'));
   const passkeyTable = el('table', 'versions');
@@ -709,6 +749,7 @@ function relevantSlice(s) {
   else if (route === 'about' || route === 'version') {
     slice.versions = s.versions;
     slice.passkey = s.passkey;
+    slice.update = s.update;
   }
   return JSON.stringify(slice);
 }

@@ -575,6 +575,7 @@ const settingEls = {
   fontSize: document.getElementById('setting-font-size'),
   downloadDirLabel: document.getElementById('setting-download-dir-label'),
   downloadAskFilename: document.getElementById('setting-download-ask'),
+  autoUpdateCheck: document.getElementById('setting-auto-update'),
   homeUrl: document.getElementById('setting-home-url'),
 };
 
@@ -605,6 +606,9 @@ function renderSettings() {
     : '保存先: ダウンロードフォルダ';
   if (document.activeElement !== settingEls.downloadAskFilename) {
     settingEls.downloadAskFilename.checked = Boolean(settings.downloadAskFilename);
+  }
+  if (document.activeElement !== settingEls.autoUpdateCheck) {
+    settingEls.autoUpdateCheck.checked = settings.autoUpdateCheck !== false;
   }
   updateSettingValueLabels(settings);
 }
@@ -690,6 +694,39 @@ document.getElementById('setting-download-dir-clear').addEventListener('click', 
 settingEls.downloadAskFilename.addEventListener('change', () => {
   api.updateSettings({ downloadAskFilename: settingEls.downloadAskFilename.checked });
 });
+settingEls.autoUpdateCheck.addEventListener('change', () => {
+  api.updateSettings({ autoUpdateCheck: settingEls.autoUpdateCheck.checked });
+});
+
+// ---------- アップデートの控えめな通知 ----------
+// ダウンロード中と再起動待ちのときだけトップバーにピルを出す。
+// 閉じたらこのセッションでは出さない（tamago://about からは再起動できる）
+const updatePill = document.getElementById('update-pill');
+const updatePillText = document.getElementById('update-pill-text');
+const updateRestartButton = document.getElementById('update-restart');
+let updatePillDismissedFor = '';
+
+function renderUpdatePill(update) {
+  const u = update || {};
+  const key = `${u.status}:${u.version || ''}`;
+  if ((u.status !== 'downloading' && u.status !== 'ready')
+    || updatePillDismissedFor === key) {
+    updatePill.hidden = true;
+    return;
+  }
+  updatePillText.textContent = u.status === 'ready'
+    ? `新しいtamago ${u.version} の準備ができました`
+    : `新しいtamago ${u.version} をダウンロード中… ${u.percent || 0}%`;
+  updatePill.title = updatePillText.textContent;
+  updateRestartButton.hidden = u.status !== 'ready';
+  updatePill.hidden = false;
+}
+updateRestartButton.addEventListener('click', () => api.restartToUpdate());
+document.getElementById('update-dismiss').addEventListener('click', () => {
+  const u = dataState.update || {};
+  updatePillDismissedFor = `${u.status}:${u.version || ''}`;
+  updatePill.hidden = true;
+});
 
 // 設定の初期化。確認ダイアログはメイン側で出す。
 // 直前のスライダー変更が遅れて届いて初期化を上書きしないよう、未送信分は捨てる
@@ -748,6 +785,7 @@ api.onDataState((state) => {
   updateDownloadIndicator(state.downloads);
   renderIfChanged('history', state.history, renderHistory);
   renderIfChanged('settings', state.settings, renderSettings);
+  renderUpdatePill(state.update);
 });
 
 // ---------- ウィンドウ操作 ----------
