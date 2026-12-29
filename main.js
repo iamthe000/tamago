@@ -1663,6 +1663,21 @@ function closeTab(ctx, id) {
   }
 }
 
+// ドラッグによる並び替え。タブの並びはMapの挿入順そのものなので、
+// 指定位置へ移した順でMapを組み替える。セッション保存もこの順になる。
+function reorderTab(ctx, id, toIndex) {
+  const tabs = [...ctx.tabs.values()];
+  const fromIndex = tabs.findIndex((tab) => tab.id === id);
+  if (fromIndex < 0) return;
+  const target = Math.max(0, Math.min(tabs.length - 1, Math.round(Number(toIndex) || 0)));
+  if (target === fromIndex) return;
+  const [moved] = tabs.splice(fromIndex, 1);
+  tabs.splice(target, 0, moved);
+  ctx.tabs = new Map(tabs.map((tab) => [tab.id, tab]));
+  sendState(ctx);
+  saveSession(ctx);
+}
+
 function cycleTab(ctx, delta) {
   const ids = [...ctx.tabs.keys()];
   if (ids.length < 2) return;
@@ -2571,6 +2586,7 @@ ipcMain.on('tab:create', (event, input) => withCtx(event, (ctx) => {
 }));
 ipcMain.on('tab:close', (event, id) => withCtx(event, (ctx) => closeTab(ctx, id)));
 ipcMain.on('tab:activate', (event, id) => withCtx(event, (ctx) => activateTab(ctx, id)));
+ipcMain.on('tab:reorder', (event, id, toIndex) => withCtx(event, (ctx) => reorderTab(ctx, id, toIndex)));
 ipcMain.on('tab:context-action', (event, id, action) => withCtx(event, (ctx) => {
   tabContextAction(ctx, id, String(action || ''));
 }));

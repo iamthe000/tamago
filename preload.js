@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   createTabWith: (input) => ipcRenderer.send('tab:create', input),
   closeTab: (id) => ipcRenderer.send('tab:close', id),
   activateTab: (id) => ipcRenderer.send('tab:activate', id),
+  reorderTab: (id, toIndex) => ipcRenderer.send('tab:reorder', id, toIndex),
   tabContextAction: (id, action) => ipcRenderer.send('tab:context-action', id, action),
   openTabMenu: (tabId, x, y) => ipcRenderer.send('ui:tab-menu-open', tabId, x, y),
   closeTabMenu: () => ipcRenderer.send('ui:tab-menu-close'),
