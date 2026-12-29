@@ -20,18 +20,10 @@ function applyState(state) {
   document.getElementById('sunglasses').hidden = !incognito;
   document.getElementById('incognito-note').hidden = !incognito;
 
-  // シェルのテーマ色を背景に反映する。シークレットは暗い色調を優先。
-  const bg = incognito
-    ? '#4a4230'
-    : (/^#[0-9a-f]{6}$/i.test((state.settings || {}).bgColor || '')
-      ? state.settings.bgColor
-      : '#fffdf4');
-  const r = parseInt(bg.slice(1, 3), 16);
-  const g = parseInt(bg.slice(3, 5), 16);
-  const b = parseInt(bg.slice(5, 7), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  document.documentElement.style.setProperty('--tamago-bg', bg);
-  document.documentElement.style.setProperty('--tamago-text', luminance < 0.5 ? '#f5f0dd' : '#333');
+  // 背景はテーマ色に合わせず白に固定する（元のデザイン通り）。
+  // シークレットだけ暗い色調にして区別する。
+  document.documentElement.style.setProperty('--tamago-bg', incognito ? '#4a4230' : '#fffdf4');
+  document.documentElement.style.setProperty('--tamago-text', incognito ? '#f5f0dd' : '#333');
 }
 
 async function init() {

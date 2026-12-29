@@ -77,7 +77,7 @@ WSL 側のホームに置くこと）。
   - `tamago://history` 履歴（検索・削除。シークレットでは記録なし表示）
   - `tamago://bookmarks` ブックマーク（一覧・追加・削除）
   - `tamago://downloads` ダウンロード一覧
-  - `tamago://newtab` スタートページ
+  - `tamago://newtab` スタートページ（背景はテーマによらず白。シークレットでは暗い色調）
   - `tamago://typing` タイピングゲーム（下記）
   - `tamago://about` / `tamago://version` バージョン情報
   - 存在しない `tamago://xxxx` は案内ページ（使える一覧）が出る。
@@ -157,7 +157,7 @@ macOS対応のために42以降へ上げる場合は、メジャーバージョ�
 - `preload-internal.js` — タブ用。`tamago://` の内部ページでだけAPIを公開し、
   外部サイトでは何も公開しない（main側でも送信元URLを再確認する）
 - `renderer/` — タイトルバー、縦タブ、アドレスバー、各種パネルのUI
-- `pages/start.html` / `start.css` / `start.js` — スタートページ（`tamago://newtab`。検索エンジン・シークレット表示・テーマは実状態から受け取る）
+- `pages/start.html` / `start.css` / `start.js` — スタートページ（`tamago://newtab`。検索エンジン・シークレット表示は実状態から受け取る。背景はテーマによらず白）
 - `pages/internal.html` / `internal.js` / `internal.css` — `tamago://settings` 等の内部ページ
 - `pages/typing.html` / `typing.js` — タイピングゲーム（`tamago://typing`）
 - `pages/egg.svg` — 内部ページのfavicon
