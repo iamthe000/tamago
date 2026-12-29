@@ -1,6 +1,6 @@
 {
   "name": "tamago",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "tamago - 縦タブのシンプルなElectronブラウザ",
   "author": "iamthe000",
   "main": "main.js",
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/typing.test.js tests/normalize-input.test.js",
+    "test": "node --test tests/typing.test.js tests/normalize-input.test.js tests/webauthn.test.js",
     "icon": "python3 scripts/make-icon.py",
     "dist": "electron-builder --win nsis",
     "dist:dir": "electron-builder --dir"
@@ -19,6 +19,9 @@
     "main.js",
     "preload.js",
     "preload-internal.js",
+    "webauthn-common.js",
+    "webauthn-shim.js",
+    "webauthn-win.js",
     "bin/",
     "renderer/",
     "pages/",
@@ -26,7 +29,8 @@
   ],
   "dependencies": {
     "electron": "^33.0.0",
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "koffi": "^3.6.0"
   },
   "devDependencies": {
     "electron-builder": "^24.13.3"
@@ -41,7 +45,10 @@
       "preload-internal.js",
       "renderer/**",
       "pages/**",
-      "package.json"
+      "package.json",
+      "webauthn-common.js",
+      "webauthn-shim.js",
+      "webauthn-win.js"
     ],
     "directories": {
       "buildResources": "build",
@@ -74,6 +81,10 @@
       "createStartMenuShortcut": true,
       "shortcutName": "tamago",
       "deleteAppDataOnUninstall": false
-    }
+    },
+    "asarUnpack": [
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**"
+    ]
   }
 }
