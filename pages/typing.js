@@ -375,8 +375,9 @@ async function init() {
     applyTheme(state);
     incognito = Boolean(state.incognito);
     if (incognito) {
-      document.getElementById('head-sunglasses').hidden = false;
-      document.getElementById('egg-sunglasses').hidden = false;
+      // SVGの<g>では hidden プロパティが属性に反映されないため、属性を直接外す
+      document.getElementById('head-sunglasses').removeAttribute('hidden');
+      document.getElementById('egg-sunglasses').removeAttribute('hidden');
       document.getElementById('stat-best-wrap').hidden = true;
       els.note.textContent = 'シークレットモードです。ベストスコアは保存されません。60秒で何文字打てるかな。';
     } else if (state.typingBest) {
