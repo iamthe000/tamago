@@ -862,6 +862,16 @@ body.sidebar-collapsed .tab-close { display: none; }
   flex: none;
   color: #8a7d4f;
 }
+.tab-menu-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.tab-menu-item:disabled:hover { background: transparent; }
+.tab-menu-separator {
+  height: 1px;
+  margin: 4px 10px;
+  background: #e5dcc0;
+}
 .tab.menu-target { outline: 2px solid #8a7d4f; outline-offset: 1px; }
 
 /* アドレスバー補完。タブメニューと同じ白い角丸＋黒細枠＋卵色。

@@ -1733,27 +1733,9 @@ function setTabZoom(ctx, tab, factor) {
 
 // ---------- ショートカット ----------
 function attachShortcuts(ctx, wc) {
+  // before-input-event はキーボード専用（ホイールは来ない）。
+  // Ctrl+ホイールズームはタブ用preloadが拾って 'tab:wheel-zoom' で来る
   wc.on('before-input-event', (event, input) => {
-    // Ctrl+ホイール（トラックパッドのピンチもこの形で来る）で拡大縮小。
-    // ページ側のスクロールやピンチズームには渡さない。
-    // UI（サイドバー等）上では効かせない
-    if (input.type === 'mouseWheel') {
-      const modifiers = input.modifiers || [];
-      if ((input.control || input.meta || modifiers.includes('control') || modifiers.includes('meta'))
-        && ctx.win && wc !== ctx.win.webContents) {
-        event.preventDefault();
-        const tab = [...ctx.tabs.values()].find((t) => t.view && t.view.webContents === wc);
-        if (tab) {
-          // deltaYは上スクロールで正。1ノッチ（約120）で約2割変わる程度にし、
-          // ピンチの細かい刻みでも滑らかに追従させる
-          const delta = Math.max(-240, Math.min(240, input.deltaY || 0));
-          if (delta !== 0) {
-            setTabZoom(ctx, tab, wc.getZoomFactor() * Math.pow(1.0015, delta));
-          }
-        }
-      }
-      return;
-    }
     if (input.type !== 'keyDown') return;
     const mod = input.control || input.meta;
     const key = (input.key || '').toLowerCase();
@@ -2444,6 +2426,13 @@ async function tabContextAction(ctx, id, action) {
       : (ctx.partition ? session.fromPartition(ctx.partition) : session.defaultSession);
     try { await ses.clearCache(); } catch { /* 消せなくても再読み込みはする */ }
     if (ctx.tabs.has(id)) reloadTab(ctx, tab, { ignoreCache: true });
+  } else if (action === 'close-others') {
+    // 右クリックしたタブ以外をすべて閉じる（休止中も対象）。
+    // 閉じたタブは Ctrl+Shift+T で戻せるよう closeTab 経由にする
+    for (const otherId of [...ctx.tabs.keys()]) {
+      if (otherId !== id) closeTab(ctx, otherId);
+    }
+    if (ctx.tabs.has(id)) activateTab(ctx, id);
   } else if (action === 'copy-url') {
     const url = tabDisplayUrl(tab);
     if (!url) return;
@@ -2503,6 +2492,23 @@ ipcMain.on('tab:activate', (event, id) => withCtx(event, (ctx) => activateTab(ct
 ipcMain.on('tab:context-action', (event, id, action) => withCtx(event, (ctx) => {
   tabContextAction(ctx, id, String(action || ''));
 }));
+// Ctrl+ホイールズーム（タブ用preloadから）。送信元が実在するタブの
+// WebContentsであることを確認し、そのタブだけを拡大縮小する
+ipcMain.on('tab:wheel-zoom', (event, deltaY) => {
+  const delta = Math.max(-240, Math.min(240, Number(deltaY) || 0));
+  if (!delta) return;
+  for (const ctx of windows) {
+    const tab = [...ctx.tabs.values()].find(
+      (t) => t.view && t.view.webContents === event.sender,
+    );
+    if (tab) {
+      // deltaYは下スクロールで正＝縮小。1ノッチ（約100）で約16%変わり、
+      // ピンチの細かい刻みでも滑らかに追従する
+      setTabZoom(ctx, tab, event.sender.getZoomFactor() * Math.exp(-delta * 0.0015));
+      return;
+    }
+  }
+});
 ipcMain.on('ui:tab-menu', (event, rightEdge) => withCtx(event, (ctx) => {
   const value = Number(rightEdge);
   ctx.tabMenuRight = Number.isFinite(value) && value > 0 ? Math.ceil(value) : 0;

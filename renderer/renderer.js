@@ -160,6 +160,14 @@ const TAB_MENU_ITEMS = [
     label: 'キャッシュを削除して再読み込み',
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></svg>',
   },
+  { separator: true },
+  {
+    action: 'close-others',
+    label: 'これ以外のタブを閉じる',
+    // タブが1つだけのときは無効化する
+    disabledWhenSingleTab: true,
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="3"></rect><line x1="3" y1="3" x2="6" y2="6"></line><line x1="6" y1="3" x2="3" y2="6"></line><line x1="18" y1="3" x2="21" y2="6"></line><line x1="21" y1="3" x2="18" y2="6"></line><line x1="3" y1="18" x2="6" y2="21"></line><line x1="6" y1="18" x2="3" y2="21"></line><line x1="18" y1="18" x2="21" y2="21"></line><line x1="21" y1="18" x2="18" y2="21"></line></svg>',
+  },
   {
     action: 'copy-url',
     label: 'URLをコピー',
@@ -181,10 +189,19 @@ function closeTabMenu() {
 function openTabMenu(tabId, x, y) {
   tabMenuTargetId = tabId;
   tabMenu.replaceChildren();
+  const tabCount = tabList.querySelectorAll('.tab').length;
   for (const item of TAB_MENU_ITEMS) {
+    if (item.separator) {
+      const separator = document.createElement('div');
+      separator.className = 'tab-menu-separator';
+      separator.setAttribute('role', 'separator');
+      tabMenu.appendChild(separator);
+      continue;
+    }
     const button = document.createElement('button');
     button.className = 'tab-menu-item';
     button.setAttribute('role', 'menuitem');
+    if (item.disabledWhenSingleTab && tabCount <= 1) button.disabled = true;
     button.innerHTML = item.icon;
     const label = document.createElement('span');
     label.textContent = item.label;
@@ -223,7 +240,7 @@ tabList.addEventListener('scroll', closeTabMenu);
 window.addEventListener('resize', closeTabMenu);
 window.addEventListener('blur', closeTabMenu);
 tabMenu.addEventListener('keydown', (event) => {
-  const items = [...tabMenu.querySelectorAll('.tab-menu-item')];
+  const items = [...tabMenu.querySelectorAll('.tab-menu-item:not(:disabled)')];
   const index = items.indexOf(document.activeElement);
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault();
