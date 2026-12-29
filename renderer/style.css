@@ -582,21 +582,26 @@ body.sidebar-collapsed .tab-close { display: none; }
 #reload.loading .icon-stop { display: block; }
 #reload.loading .icon-reload { display: none; }
 
+/* デザイン画に合わせ、URL＋検索ピルを中央やや左に置き、
+   右端に色付きアイコンを並べる */
+.topbar-spacer { flex: 1; min-width: 0; }
+.topbar-spacer.wide { flex: 1.7; }
+
 #address-form {
-  flex: 1;
-  min-width: 0;
+  flex: 0 1 330px;
+  min-width: 120px;
   display: flex;
   justify-content: center;
 }
 #address {
-  width: min(520px, 100%);
+  width: 100%;
   height: 28px;
   padding: 0 14px;
   border: none;
   border-radius: 999px;
   background: transparent;
   color: var(--topbar-ink);
-  font-size: 13px;
+  font-size: 13.5px;
   text-align: center;
   outline: none;
 }
@@ -611,16 +616,16 @@ body.sidebar-collapsed .tab-close { display: none; }
   display: flex;
   align-items: center;
   gap: 5px;
-  width: 168px;
+  width: 178px;
   min-width: 96px;
-  height: 24px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 11px;
   background: #d8d0b8;
-  border: 1px solid #222;
+  border: 1.5px solid #222;
   border-radius: 999px;
   color: #55503c;
 }
-#find-form .icon { width: 13px; height: 13px; }
+#find-form .icon { width: 16px; height: 16px; }
 #find-input {
   flex: 1;
   min-width: 0;
@@ -640,12 +645,12 @@ body.sidebar-collapsed .tab-close { display: none; }
 
 #top-icons {
   display: flex;
-  gap: 4px;
+  gap: 7px;
   flex: none;
 }
 #top-icons button {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -661,14 +666,17 @@ body.sidebar-collapsed .tab-close { display: none; }
   background: var(--bg);
   color: #4a3f14;
 }
+/* 右端アイコンはデザイン画のように色付きで少し大きめに */
+#top-icons .icon { width: 20px; height: 20px; }
+#nav-buttons .icon-home { width: 19px; height: 19px; }
 
 /* ダウンロードは裏で進め、アイコンのリングとバッジで知らせる */
 #icon-downloads { position: relative; }
 #icon-downloads .download-ring {
   position: absolute;
   inset: 0;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   opacity: 0;
   transform: rotate(-90deg);
   pointer-events: none;
