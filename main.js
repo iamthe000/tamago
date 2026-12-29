@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, screen, dialog, protocol } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, screen, dialog, protocol, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -1105,6 +1105,9 @@ function layout(ctx) {
     + (ctx.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : settings.sidebarWidth)
     + PANEL_GAP;
   if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
+  // タブ右クリックメニューはrenderer描画なので、コンテンツViewに
+  // 覆われないようメニューの右端までコンテンツを寄せる
+  if (ctx.tabMenuRight) x = Math.max(x, ctx.tabMenuRight + PANEL_GAP);
   x += PANEL_BORDER_INSET;
   const y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
   active.view.setBounds({
@@ -1412,10 +1415,11 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   });
   wc.on('dom-ready', () => {
     if (alive()) injectPasskeyShim(wc);
-    // 既定ズームはViewごとに一度だけ。Ctrl+＋/－で変えた分を遷移で戻さない
+    // ズームはViewごとに一度だけ。手動で変えたタブはその倍率、
+    // それ以外は既定ズーム。遷移のたびに戻さない
     if (alive() && !tab.zoomApplied) {
       tab.zoomApplied = true;
-      wc.setZoomFactor(settings.defaultZoom);
+      wc.setZoomFactor(tab.zoomFactor || settings.defaultZoom);
     }
   });
   wc.on('render-process-gone', (_event, details) => {
@@ -1554,6 +1558,7 @@ function createTab(ctx, url, { activate = true, lazy = false, title = '', favico
     lastActiveAt: Date.now(),
     lastHistoryUrl: '',
     internalRetryCount: 0,
+    zoomFactor: null, // 手動ズーム倍率（nullは既定ズーム）
     crashCount: 0,
     lastCrashAt: 0,
   };
@@ -1690,9 +1695,46 @@ function checkTabSleep() {
   }
 }
 
+// ---------- ズーム ----------
+// 既定ズーム設定と同じ50〜200%に揃える。手動で変えた倍率はタブごとに
+// 覚えておき、休止から復帰したときもその倍率で表示する。
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 2;
+
+function setTabZoom(ctx, tab, factor) {
+  if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return;
+  const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, factor));
+  // 既定値に戻ったら手動指定は解除する
+  tab.zoomFactor = Math.abs(clamped - settings.defaultZoom) < 0.001 ? null : clamped;
+  tab.view.webContents.setZoomFactor(clamped);
+  if (ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('ui:zoom', { percent: Math.round(clamped * 100) });
+  }
+}
+
 // ---------- ショートカット ----------
 function attachShortcuts(ctx, wc) {
   wc.on('before-input-event', (event, input) => {
+    // Ctrl+ホイール（トラックパッドのピンチもこの形で来る）で拡大縮小。
+    // ページ側のスクロールやピンチズームには渡さない。
+    // UI（サイドバー等）上では効かせない
+    if (input.type === 'mouseWheel') {
+      const modifiers = input.modifiers || [];
+      if ((input.control || input.meta || modifiers.includes('control') || modifiers.includes('meta'))
+        && ctx.win && wc !== ctx.win.webContents) {
+        event.preventDefault();
+        const tab = [...ctx.tabs.values()].find((t) => t.view && t.view.webContents === wc);
+        if (tab) {
+          // deltaYは上スクロールで正。1ノッチ（約120）で約2割変わる程度にし、
+          // ピンチの細かい刻みでも滑らかに追従させる
+          const delta = Math.max(-240, Math.min(240, input.deltaY || 0));
+          if (delta !== 0) {
+            setTabZoom(ctx, tab, wc.getZoomFactor() * Math.pow(1.0015, delta));
+          }
+        }
+      }
+      return;
+    }
     if (input.type !== 'keyDown') return;
     const mod = input.control || input.meta;
     const key = (input.key || '').toLowerCase();
@@ -1747,20 +1789,18 @@ function attachShortcuts(ctx, wc) {
       event.preventDefault();
       const active = activeTab();
       if (active && active.view) {
-        const wc2 = active.view.webContents;
-        wc2.setZoomFactor(Math.min(3, wc2.getZoomFactor() + 0.1));
+        setTabZoom(ctx, active, active.view.webContents.getZoomFactor() + 0.1);
       }
     } else if (mod && key === '-') {
       event.preventDefault();
       const active = activeTab();
       if (active && active.view) {
-        const wc2 = active.view.webContents;
-        wc2.setZoomFactor(Math.max(0.3, wc2.getZoomFactor() - 0.1));
+        setTabZoom(ctx, active, active.view.webContents.getZoomFactor() - 0.1);
       }
     } else if (mod && key === '0') {
       event.preventDefault();
       const active = activeTab();
-      if (active && active.view) active.view.webContents.setZoomFactor(settings.defaultZoom);
+      if (active && active.view) setTabZoom(ctx, active, settings.defaultZoom);
     } else if (input.control && key === 'tab') {
       event.preventDefault();
       cycleTab(ctx, input.shift ? -1 : 1);
@@ -2228,6 +2268,7 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     activeTabId: null,
     sidePanelOpen: false,
     sidebarCollapsed: false,
+    tabMenuRight: 0,
     closedTabs: [],
     downloads: [], // シークレット用（メモリ上だけ）
     pseudoMaximized: false,
@@ -2328,6 +2369,66 @@ function onDisplayMetricsChanged() {
   }
 }
 
+// ---------- タブ右クリックメニュー ----------
+// 対象は右クリックしたタブ（アクティブでなくても効く）
+function tabDisplayUrl(tab) {
+  if (tab.errorUrl) return tab.errorUrl;
+  if (tab.pendingUrl) return tab.pendingUrl;
+  if (tab.view && !tab.view.webContents.isDestroyed()) {
+    const current = tab.view.webContents.getURL();
+    if (current && current !== 'about:blank') return current;
+  }
+  return tab.url || '';
+}
+
+function reloadTab(ctx, tab, { ignoreCache = false } = {}) {
+  const hadView = Boolean(tab.view);
+  ensureView(ctx, tab, { loadPending: false });
+  const wc = tab.view.webContents;
+  if (tab.errorUrl) {
+    safeLoad(ctx, tab, tab.errorUrl);
+  } else if (!hadView) {
+    // 休止中タブは読み直しになる
+    tab.pendingUrl = '';
+    safeLoad(ctx, tab, tab.url || startPageUrl(ctx));
+  } else if (!wc.getURL() || wc.getURL() === 'about:blank') {
+    safeLoad(ctx, tab, tab.url || startPageUrl(ctx));
+  } else if (ignoreCache) {
+    wc.reloadIgnoringCache();
+  } else {
+    wc.reload();
+  }
+}
+
+async function tabContextAction(ctx, id, action) {
+  const tab = ctx.tabs.get(id);
+  if (!tab) return;
+  if (action === 'new-tab') {
+    createTab(ctx, startPageUrl(ctx));
+  } else if (action === 'new-window') {
+    // シークレットウィンドウ内ではシークレットの新規ウィンドウを開く
+    // （通常ウィンドウを開くと履歴等が残る側に移ってしまうため）
+    createWindow({ incognito: ctx.incognito });
+  } else if (action === 'reload') {
+    reloadTab(ctx, tab);
+  } else if (action === 'reload-no-cache') {
+    // HTTPキャッシュだけ消す。Cookie・ログイン状態は消さない。
+    // キャッシュはセッション共有なので、同ウィンドウの他タブ分も消える
+    const ses = tab.view && !tab.view.webContents.isDestroyed()
+      ? tab.view.webContents.session
+      : (ctx.partition ? session.fromPartition(ctx.partition) : session.defaultSession);
+    try { await ses.clearCache(); } catch { /* 消せなくても再読み込みはする */ }
+    if (ctx.tabs.has(id)) reloadTab(ctx, tab, { ignoreCache: true });
+  } else if (action === 'copy-url') {
+    const url = tabDisplayUrl(tab);
+    if (!url) return;
+    clipboard.writeText(url);
+    if (ctx.win && !ctx.win.isDestroyed()) {
+      ctx.win.webContents.send('ui:toast', 'URLをコピーしました');
+    }
+  }
+}
+
 // ---------- IPC ----------
 function withCtx(event, fn) {
   // UIのメインフレームからのIPCだけ受ける
@@ -2340,6 +2441,7 @@ ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   // UIが再読み込みされたら、main側のパネル/格納状態も初期に戻してずれないようにする
   ctx.sidePanelOpen = false;
   ctx.sidebarCollapsed = false;
+  ctx.tabMenuRight = 0;
   ctx.win.webContents.send('window:mode', { incognito: ctx.incognito });
   // タブはUIの読み込み完了前に作られるため、UI側が後から前面に来て
   // コンテンツを覆う競合があり得る。準備完了時点で付け直して最前面にする。
@@ -2373,6 +2475,14 @@ ipcMain.on('tab:create', (event, input) => withCtx(event, (ctx) => {
 }));
 ipcMain.on('tab:close', (event, id) => withCtx(event, (ctx) => closeTab(ctx, id)));
 ipcMain.on('tab:activate', (event, id) => withCtx(event, (ctx) => activateTab(ctx, id)));
+ipcMain.on('tab:context-action', (event, id, action) => withCtx(event, (ctx) => {
+  tabContextAction(ctx, id, String(action || ''));
+}));
+ipcMain.on('ui:tab-menu', (event, rightEdge) => withCtx(event, (ctx) => {
+  const value = Number(rightEdge);
+  ctx.tabMenuRight = Number.isFinite(value) && value > 0 ? Math.ceil(value) : 0;
+  layout(ctx);
+}));
 
 ipcMain.on('nav:go', (event, input) => {
   // 空入力のEnterでは遷移しない（スタートページへ飛ばさない）
@@ -2515,6 +2625,7 @@ function applySettings({ zoomChanged = false } = {}) {
     layout(ctx);
     if (zoomChanged) {
       for (const tab of ctx.tabs.values()) {
+        tab.zoomFactor = null;
         if (tab.view) tab.view.webContents.setZoomFactor(settings.defaultZoom);
       }
     }

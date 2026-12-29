@@ -803,6 +803,66 @@ body.sidebar-collapsed .tab-close { display: none; }
 #update-dismiss:hover { background: rgba(0, 0, 0, 0.08); }
 #update-dismiss .icon { width: 10px; height: 10px; }
 
+/* URLコピー等の短い通知と、ズーム倍率の表示。トップバー内のピル */
+#ui-toast, #zoom-pill {
+  flex: none;
+  height: 24px;
+  padding: 0 12px;
+  border: 1.2px solid #222;
+  border-radius: 999px;
+  background: #fff8dd;
+  color: #4a3f14;
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+#ui-toast[hidden], #zoom-pill[hidden] { display: none; }
+
+/* タブ右クリックメニュー。白い角丸＋黒細枠＋卵色アクセント。
+   コンテンツViewに覆われないよう、表示中はmain側がコンテンツを寄せる */
+#tab-menu {
+  position: fixed;
+  z-index: 50;
+  width: 248px;
+  padding: 6px;
+  background: #fff;
+  border: 1.5px solid #222;
+  border-radius: 18px;
+  box-shadow: 0 6px 18px rgba(74, 63, 20, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+#tab-menu[hidden] { display: none; }
+.tab-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #222;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tab-menu-item:hover, .tab-menu-item:focus-visible {
+  background: var(--active-tab);
+  color: var(--active-tab-ink, #222);
+  outline: none;
+}
+.tab-menu-item svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: #8a7d4f;
+}
+.tab.menu-target { outline: 2px solid #8a7d4f; outline-offset: 1px; }
+
 /* WebContentsView がパネル内側いっぱいに重なる。Viewの角は
    setBorderRadius(24px) で丸く切られるため、切り欠きから見える
    この背景を、上部はトップバーのオリーブ、下部は卵色にして

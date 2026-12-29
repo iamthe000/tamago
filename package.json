@@ -1,6 +1,6 @@
 {
   "name": "tamago",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "tamago - 縦タブのシンプルなElectronブラウザ",
   "author": "iamthe000",
   "main": "main.js",

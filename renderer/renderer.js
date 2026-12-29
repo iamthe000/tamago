@@ -100,7 +100,12 @@ function renderTabs(state) {
     });
 
     el.append(icon, title, close);
+    el.dataset.tabId = String(tab.id);
     el.addEventListener('click', () => api.activateTab(tab.id));
+    el.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      openTabMenu(tab.id, event.clientX, event.clientY);
+    });
     // 中クリックで閉じる
     el.addEventListener('auxclick', (event) => {
       if (event.button === 1 && !event.target.closest('button')) api.closeTab(tab.id);
@@ -131,6 +136,122 @@ function renderTabs(state) {
   reloadButton.dataset.loading = state.loading ? '1' : '';
   renderBookmarkToggle();
 }
+
+// ---------- タブ右クリックメニュー ----------
+const tabMenu = document.getElementById('tab-menu');
+const TAB_MENU_ITEMS = [
+  {
+    action: 'new-tab',
+    label: '新規タブ',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>',
+  },
+  {
+    action: 'new-window',
+    label: '新規ウィンドウ',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="13" height="13" rx="3"></rect><path d="M16.5 8.5 h1 a3 3 0 0 1 3 3 v7 a3 3 0 0 1-3 3 h-7 a3 3 0 0 1-3-3 v-1"></path></svg>',
+  },
+  {
+    action: 'reload',
+    label: '再読み込み',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline></svg>',
+  },
+  {
+    action: 'reload-no-cache',
+    label: 'キャッシュを削除して再読み込み',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></svg>',
+  },
+  {
+    action: 'copy-url',
+    label: 'URLをコピー',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5 v-2 a2.5 2.5 0 0 0-2.5-2.5 h-6 A2.5 2.5 0 0 0 4.5 6.5 v6 a2.5 2.5 0 0 0 2.5 2.5 h1.5"></path></svg>',
+  },
+];
+let tabMenuTargetId = null;
+
+function closeTabMenu() {
+  if (tabMenu.hidden) return;
+  tabMenu.hidden = true;
+  tabMenuTargetId = null;
+  for (const el of tabList.querySelectorAll('.tab.menu-target')) {
+    el.classList.remove('menu-target');
+  }
+  api.setTabMenuReserve(0);
+}
+
+function openTabMenu(tabId, x, y) {
+  tabMenuTargetId = tabId;
+  tabMenu.replaceChildren();
+  for (const item of TAB_MENU_ITEMS) {
+    const button = document.createElement('button');
+    button.className = 'tab-menu-item';
+    button.setAttribute('role', 'menuitem');
+    button.innerHTML = item.icon;
+    const label = document.createElement('span');
+    label.textContent = item.label;
+    button.appendChild(label);
+    button.addEventListener('click', () => {
+      const targetId = tabMenuTargetId;
+      closeTabMenu();
+      if (targetId !== null) api.tabContextAction(targetId, item.action);
+    });
+    tabMenu.appendChild(button);
+  }
+  for (const el of tabList.querySelectorAll('.tab')) {
+    el.classList.toggle('menu-target', Number(el.dataset.tabId) === tabId);
+  }
+  tabMenu.hidden = false;
+  // 画面端で切れない位置に置く
+  const rect = tabMenu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  tabMenu.style.left = `${left}px`;
+  tabMenu.style.top = `${top}px`;
+  // コンテンツViewに覆われないよう、メニュー右端まで場所を空けてもらう
+  api.setTabMenuReserve(left + rect.width);
+  const first = tabMenu.querySelector('.tab-menu-item');
+  if (first) first.focus();
+}
+
+// 外側クリック・右クリック・スクロール・リサイズ・フォーカス喪失で閉じる
+document.addEventListener('pointerdown', (event) => {
+  if (!tabMenu.hidden && !tabMenu.contains(event.target)) closeTabMenu();
+}, true);
+document.addEventListener('contextmenu', (event) => {
+  if (!tabMenu.hidden && !event.target.closest('.tab')) closeTabMenu();
+}, true);
+tabList.addEventListener('scroll', closeTabMenu);
+window.addEventListener('resize', closeTabMenu);
+window.addEventListener('blur', closeTabMenu);
+tabMenu.addEventListener('keydown', (event) => {
+  const items = [...tabMenu.querySelectorAll('.tab-menu-item')];
+  const index = items.indexOf(document.activeElement);
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const next = event.key === 'ArrowDown'
+      ? items[(index + 1) % items.length]
+      : items[(index - 1 + items.length) % items.length];
+    if (next) next.focus();
+  }
+});
+
+// ---------- 短い通知とズーム表示 ----------
+const uiToast = document.getElementById('ui-toast');
+let uiToastTimer = null;
+api.onToast((text) => {
+  uiToast.textContent = text;
+  uiToast.hidden = false;
+  if (uiToastTimer) clearTimeout(uiToastTimer);
+  uiToastTimer = setTimeout(() => { uiToast.hidden = true; }, 2000);
+});
+
+const zoomPill = document.getElementById('zoom-pill');
+let zoomPillTimer = null;
+api.onZoom((zoom) => {
+  zoomPill.textContent = `${zoom.percent}%`;
+  zoomPill.hidden = false;
+  if (zoomPillTimer) clearTimeout(zoomPillTimer);
+  zoomPillTimer = setTimeout(() => { zoomPill.hidden = true; }, 1200);
+});
 
 // ---------- サイドバー格納 ----------
 function setSidebarCollapsed(collapsed) {
@@ -187,6 +308,10 @@ api.onTogglePanel((name) => togglePanel(name));
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
+  if (!tabMenu.hidden) {
+    closeTabMenu();
+    return;
+  }
   const active = document.activeElement;
   if (active && active !== document.body
     && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
