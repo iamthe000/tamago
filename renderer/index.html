@@ -225,6 +225,13 @@
           <p class="panel-note">文字サイズは新しく開くタブから効きます。設定はすぐに保存され、シークレットウィンドウと共通です（履歴は残りません）。</p>
           <p class="panel-note" id="settings-incognito-note" hidden>シークレットでは見た目は暗いままですが、テーマの変更は通常ウィンドウ側に保存・反映されます。</p>
 
+          <h3>アップデート</h3>
+          <label class="check-row">
+            <input id="setting-auto-update" type="checkbox">
+            <span>自動でアップデートを確認する</span>
+          </label>
+          <p class="panel-note">インストーラー版だけの機能です。新版は自動でダウンロードし、再起動はボタンを押したときだけ行います。</p>
+
           <h3>初期化</h3>
           <button class="pill-button" id="setting-reset">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -262,34 +269,57 @@
             </svg>
           </button>
           <button id="home" title="ホーム">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4.5 11 L12 4.5 L19.5 11"></path>
-              <path d="M6.5 9.5 V19 H17.5 V9.5"></path>
+            <svg class="icon icon-home" viewBox="0 0 24 24" stroke="#222" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 11.5 L12 4 L20 11.5 L18.2 11.5 L18.2 20 L5.8 20 L5.8 11.5 Z" fill="#fff3c4"></path>
+              <path d="M3.2 11.8 L12 3.4 L20.8 11.8 L18.6 11.8 L12 5.6 L5.4 11.8 Z" fill="#d95f4b"></path>
+              <rect x="10.2" y="14.6" width="3.6" height="5.4" fill="#8a7d4f"></rect>
             </svg>
           </button>
         </div>
+
+        <div class="topbar-spacer"></div>
 
         <form id="address-form">
           <input id="address" type="text" placeholder="URLを入力、または検索" spellcheck="false" autocomplete="off">
         </form>
 
         <form id="find-form" title="ページ内検索 (Ctrl+F)">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="6.5"></circle>
-            <line x1="15.8" y1="15.8" x2="20.5" y2="20.5"></line>
+          <svg class="icon icon-find" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6" fill="#a8d8ea" stroke="#222" stroke-width="1.4"></circle>
+            <path d="M7.8 7.6 a3.6 3.6 0 0 1 2.4-1.5" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"></path>
+            <line x1="15" y1="15" x2="20" y2="20" stroke="#8a5a2b" stroke-width="3" stroke-linecap="round"></line>
           </svg>
           <input id="find-input" type="text" placeholder="ページ内検索" spellcheck="false" autocomplete="off">
           <span id="find-count"></span>
         </form>
 
+        <div class="topbar-spacer wide"></div>
+
         <button id="download-toast" hidden title="ダウンロード一覧を開く">
           <span id="download-toast-text"></span>
         </button>
 
+        <div id="update-pill" hidden>
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3.5 v10"></path>
+            <polyline points="6.5,9 12,14.5 17.5,9"></polyline>
+            <path d="M4.5 18.5 h15"></path>
+          </svg>
+          <span id="update-pill-text"></span>
+          <button id="update-restart" hidden>再起動して更新</button>
+          <button id="update-dismiss" title="閉じる" aria-label="更新の通知を閉じる">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
         <div id="top-icons">
           <button id="icon-bookmarks" title="ブックマーク (Ctrl+D)">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 5.5h6l2 2.5h10V19H3z"></path>
+            <svg class="icon" viewBox="0 0 24 24" stroke="#222" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6.5 a1.5 1.5 0 0 1 1.5-1.5 h4.6 l2.2 2.6 h8.2 a1.5 1.5 0 0 1 1.5 1.5 v1.4 H3 Z" fill="#e8a13a"></path>
+              <path d="M2.6 10.2 h18.8 l-1.7 8 a1.6 1.6 0 0 1-1.6 1.3 H5.9 a1.6 1.6 0 0 1-1.6-1.3 Z" fill="#f6c453"></path>
             </svg>
           </button>
           <button id="icon-downloads" title="ダウンロード (Ctrl+J)">
@@ -297,24 +327,25 @@
               <circle class="download-ring-track" cx="12" cy="12" r="10"></circle>
               <circle class="download-ring-bar" cx="12" cy="12" r="10"></circle>
             </svg>
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="12" y1="4" x2="12" y2="15"></line>
-              <polyline points="7,10.5 12,15.5 17,10.5"></polyline>
-              <path d="M4 19.5h16"></path>
+            <svg class="icon" viewBox="0 0 24 24" stroke="#222" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9.8 3.5 h4.4 v6.2 h3.4 L12 16.4 L6.4 9.7 h3.4 Z" fill="#d95f4b"></path>
+              <path d="M4 17.2 h16 v2.6 a1.4 1.4 0 0 1-1.4 1.4 H5.4 A1.4 1.4 0 0 1 4 19.8 Z" fill="#f6c453"></path>
             </svg>
             <span id="download-badge" hidden></span>
           </button>
           <button id="icon-history" title="履歴 (Ctrl+H)">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4.5 12a7.5 7.5 0 1 1 2.2 5.3"></path>
-              <polyline points="4.5,12 4.5,17.5 10,17.5"></polyline>
-              <polyline points="12,8 12,12.5 15,14.5"></polyline>
+            <svg class="icon" viewBox="0 0 24 24" stroke="#222" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6.5 3.5 h11 M6.5 20.5 h11" stroke="#8a5a2b" stroke-width="2.6" stroke-linecap="round" fill="none"></path>
+              <path d="M7.5 3.5 h9 c0 4.4-2.6 5.6-4.5 8.5 C10.1 9.1 7.5 7.9 7.5 3.5 Z" fill="#cfe8f2"></path>
+              <path d="M7.5 20.5 h9 c0-4.4-2.6-5.6-4.5-8.5 C10.1 14.9 7.5 16.1 7.5 20.5 Z" fill="#cfe8f2"></path>
+              <path d="M9.6 6.2 h4.8 c-.5 2-1.6 2.9-2.4 4-.8-1.1-1.9-2-2.4-4 Z" fill="#f2b33d" stroke="none"></path>
+              <path d="M9.2 18.6 c.7-1.7 1.8-2.5 2.8-3.4 1 .9 2.1 1.7 2.8 3.4 Z" fill="#f2b33d" stroke="none"></path>
             </svg>
           </button>
           <button id="icon-settings" title="設定">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3.2"></circle>
-              <path d="M12 3v2.8M12 18.2V21M3 12h2.8M18.2 12H21M5.6 5.6l2 2M16.4 16.4l2 2M18.4 5.6l-2 2M7.6 16.4l-2 2"></path>
+            <svg class="icon" viewBox="0 0 24 24" stroke="#222" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.2 3.2 h3.6 l.7 3.1 2.9-1.2 2.5 2.5-1.2 2.9 3.1.7 v3.6 l-3.1.7 1.2 2.9-2.5 2.5-2.9-1.2-.7 3.1 h-3.6 l-.7-3.1-2.9 1.2-2.5-2.5 1.2-2.9-3.1-.7 v-3.6 l3.1-.7-1.2-2.9 2.5-2.5 2.9 1.2 Z" fill="#b9c2cc"></path>
+              <circle cx="12" cy="12" r="3.1" fill="#eef2f5"></circle>
             </svg>
           </button>
         </div>

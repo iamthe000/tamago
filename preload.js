@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('browserAPI', {
   resetSettings: () => ipcRenderer.invoke('settings:reset'),
   pickDownloadDir: () => ipcRenderer.invoke('settings:pick-download-dir'),
   clearDownloadDir: () => ipcRenderer.send('settings:clear-download-dir'),
+  checkForUpdates: () => ipcRenderer.send('update:check'),
+  restartToUpdate: () => ipcRenderer.send('update:restart'),
 
   onState: (callback) => ipcRenderer.on('tabs:state', (_event, state) => callback(state)),
   onDataState: (callback) => ipcRenderer.on('data:state', (_event, state) => callback(state)),

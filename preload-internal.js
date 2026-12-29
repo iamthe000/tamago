@@ -27,6 +27,8 @@ if (location.protocol === 'tamago:' && isTopFrame) {
     openDownloadFile: (id) => ipcRenderer.send('internal:download-open-file', id),
     cancelDownload: (id) => ipcRenderer.send('internal:download-cancel', id),
     clearFinishedDownloads: () => ipcRenderer.send('internal:download-clear-finished'),
+    checkForUpdates: () => ipcRenderer.send('internal:check-update'),
+    restartToUpdate: () => ipcRenderer.send('internal:restart-update'),
     saveTypingBest: (result) => ipcRenderer.send('internal:typing-best', result),
     onData: (callback) => ipcRenderer.on('internal:data', (_event, state) => callback(state)),
   });
