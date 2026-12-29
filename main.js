@@ -119,6 +119,8 @@ const DEFAULT_SETTINGS = {
   autoUpdateCheck: true,
   // URL補完（履歴・ブックマーク）。既定オン、設定でオフにできる
   addressSuggest: true,
+  // UIの小さなアニメーション。既定オン、設定でオフにできる
+  animations: true,
 };
 
 function clampNumber(value, min, max, fallback) {
@@ -169,6 +171,7 @@ function sanitizeSettings(raw) {
   // 明示的にオフにしたときだけ止める（未保存の旧設定では既定オン）
   out.autoUpdateCheck = src.autoUpdateCheck !== false;
   out.addressSuggest = src.addressSuggest !== false;
+  out.animations = src.animations !== false;
   return out;
 }
 

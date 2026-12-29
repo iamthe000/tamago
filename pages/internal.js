@@ -361,6 +361,17 @@ function renderSettings() {
   box.appendChild(el('p', 'note',
     '文字サイズは新しく開くタブから効きます。設定はすぐに保存され、シークレットウィンドウと共通です（履歴は残りません）。'));
 
+  box.appendChild(el('h2', '', '見た目'));
+  const animRow = el('label', 'check-row');
+  const anim = el('input');
+  anim.type = 'checkbox';
+  anim.checked = s.animations !== false;
+  anim.addEventListener('change', () => updateSettingsNow({ animations: anim.checked }));
+  animRow.append(anim, el('span', '', 'アニメーション'));
+  box.appendChild(animRow);
+  box.appendChild(el('p', 'note',
+    'タブやメニュー、通知ピルが小さく弾む動きを付けます。オフにすると動きは一切出ません（OSの「視差効果を減らす」設定も尊重します）。'));
+
   box.appendChild(el('h2', '', 'アドレスバー'));
   const suggestRow = el('label', 'check-row');
   const suggest = el('input');

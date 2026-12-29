@@ -47,11 +47,13 @@ api.onMode((mode) => {
 });
 
 // ---------- タブ ----------
+let knownTabIds = null; // 初回描画では弾ませず、後から増えたタブだけ弾ませる
 function renderTabs(state) {
   tabList.replaceChildren();
   for (const tab of state.tabs) {
     const el = document.createElement('div');
-    el.className = 'tab' + (tab.active ? ' active' : '') + (tab.sleeping ? ' sleeping' : '');
+    el.className = 'tab' + (tab.active ? ' active' : '') + (tab.sleeping ? ' sleeping' : '')
+      + (knownTabIds && !knownTabIds.has(tab.id) ? ' tab-new' : '');
     el.title = tab.sleeping ? `${tab.title}（休止中）` : tab.title;
 
     const icon = document.createElement('span');
@@ -113,6 +115,7 @@ function renderTabs(state) {
     tabList.appendChild(el);
   }
 
+  knownTabIds = new Set(state.tabs.map((tab) => tab.id));
   const active = state.tabs.find((tab) => tab.active);
   currentUrl = active ? active.url : '';
   if (state.activeId !== lastActiveId) {
@@ -254,9 +257,15 @@ tabMenu.addEventListener('keydown', (event) => {
 // ---------- 短い通知とズーム表示 ----------
 const uiToast = document.getElementById('ui-toast');
 let uiToastTimer = null;
+function popAgain(el) {
+  el.classList.remove('pop-again');
+  void el.offsetWidth; // アニメーションを最初から再生させる
+  el.classList.add('pop-again');
+}
 api.onToast((text) => {
   uiToast.textContent = text;
   uiToast.hidden = false;
+  popAgain(uiToast);
   if (uiToastTimer) clearTimeout(uiToastTimer);
   uiToastTimer = setTimeout(() => { uiToast.hidden = true; }, 2000);
 });
@@ -266,6 +275,7 @@ let zoomPillTimer = null;
 api.onZoom((zoom) => {
   zoomPill.textContent = `${zoom.percent}%`;
   zoomPill.hidden = false;
+  popAgain(zoomPill);
   if (zoomPillTimer) clearTimeout(zoomPillTimer);
   zoomPillTimer = setTimeout(() => { zoomPill.hidden = true; }, 1200);
 });
@@ -719,6 +729,7 @@ const settingEls = {
   downloadAskFilename: document.getElementById('setting-download-ask'),
   autoUpdateCheck: document.getElementById('setting-auto-update'),
   addressSuggest: document.getElementById('setting-address-suggest'),
+  animations: document.getElementById('setting-animations'),
   homeUrl: document.getElementById('setting-home-url'),
 };
 
@@ -757,6 +768,10 @@ function renderSettings() {
     settingEls.addressSuggest.checked = settings.addressSuggest !== false;
   }
   if (settings.addressSuggest === false) closeAddressSuggest();
+  if (document.activeElement !== settingEls.animations) {
+    settingEls.animations.checked = settings.animations !== false;
+  }
+  document.body.classList.toggle('animations', settings.animations !== false);
   updateSettingValueLabels(settings);
 }
 
@@ -843,6 +858,10 @@ settingEls.downloadAskFilename.addEventListener('change', () => {
 });
 settingEls.autoUpdateCheck.addEventListener('change', () => {
   api.updateSettings({ autoUpdateCheck: settingEls.autoUpdateCheck.checked });
+});
+settingEls.animations.addEventListener('change', () => {
+  document.body.classList.toggle('animations', settingEls.animations.checked);
+  api.updateSettings({ animations: settingEls.animations.checked });
 });
 settingEls.addressSuggest.addEventListener('change', () => {
   if (!settingEls.addressSuggest.checked) closeAddressSuggest();
