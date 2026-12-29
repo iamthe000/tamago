@@ -30,6 +30,11 @@ jobs:
       - name: 依存パッケージをインストール
         run: npm install
 
+      - name: electronをdevDependenciesへ移す
+        run: |
+          npm pkg delete dependencies.electron
+          npm pkg set "devDependencies.electron=^33.0.0"
+
       - name: Windowsインストーラーを作成
         run: npx electron-builder --win nsis --publish never
 
