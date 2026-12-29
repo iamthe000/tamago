@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: アイコンを生成
+        run: |
+          pip install pillow
+          python scripts/make-icon.py
+
+      - name: 依存パッケージをインストール
+        run: npm install
+
+      - name: Windowsインストーラーを作成
+        run: npx electron-builder --win nsis --publish never
+
+      - name: GitHub Releaseに添付
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/tamago-Setup-*.exe
+          generate_release_notes: true
