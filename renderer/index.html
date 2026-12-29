@@ -6,7 +6,7 @@
 <title>tamago</title>
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="booting">
   <!-- 自前タイトルバー。ドラッグで移動、ダブルクリックで最大化切替（app-regionの標準動作） -->
   <header id="titlebar">
     <div id="title-left">
@@ -315,7 +315,7 @@
         </button>
 
         <div id="ui-toast" hidden></div>
-        <div id="zoom-pill" hidden></div>
+        <button id="zoom-pill" hidden><span id="zoom-pill-percent"></span><span id="zoom-pill-reset" hidden></span></button>
 
         <div id="update-pill" hidden>
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -372,7 +372,6 @@
     </main>
   </div>
 
-  <div id="tab-menu" hidden role="menu" aria-label="タブメニュー"></div>
 
   <script src="address-suggest.js"></script>
   <script src="renderer.js"></script>

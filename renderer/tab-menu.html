@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+<title>tamago</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="tab-menu-overlay">
+  <!-- タブ右クリックメニュー専用の透明オーバーレイ。
+       コンテンツViewの上に重ねて表示するので、メイン部分は一切ずれない。
+       メニュー外のクリックはここで受け止めて閉じるだけ（ページには届かない） -->
+  <div id="tab-menu" hidden role="menu" aria-label="タブメニュー"></div>
+  <script src="tab-menu.js"></script>
+</body>
+</html>

@@ -1,0 +1,124 @@
+'use strict';
+
+// タブ右クリックメニュー（透明オーバーレイViewの中で動く）。
+// 項目と見た目は従来のrenderer内メニューと同じ。
+
+const api = window.browserAPI;
+const tabMenu = document.getElementById('tab-menu');
+
+const TAB_MENU_ITEMS = [
+  {
+    action: 'new-tab',
+    label: '新規タブ',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>',
+  },
+  {
+    action: 'new-window',
+    label: '新規ウィンドウ',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="13" height="13" rx="3"></rect><path d="M16.5 8.5 h1 a3 3 0 0 1 3 3 v7 a3 3 0 0 1-3 3 h-7 a3 3 0 0 1-3-3 v-1"></path></svg>',
+  },
+  {
+    action: 'reload',
+    label: '再読み込み',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline></svg>',
+  },
+  {
+    action: 'reload-no-cache',
+    label: 'キャッシュを削除して再読み込み',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12 a8 8 0 1 1-2.3-5.6"></path><polyline points="20.5,3.5 20,8.5 15,8"></polyline><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></svg>',
+  },
+  { separator: true },
+  {
+    action: 'close-others',
+    label: 'これ以外のタブを閉じる',
+    // タブが1つだけのときは無効化する
+    disabledWhenSingleTab: true,
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="3"></rect><line x1="3" y1="3" x2="6" y2="6"></line><line x1="6" y1="3" x2="3" y2="6"></line><line x1="18" y1="3" x2="21" y2="6"></line><line x1="21" y1="3" x2="18" y2="6"></line><line x1="3" y1="18" x2="6" y2="21"></line><line x1="6" y1="18" x2="3" y2="21"></line><line x1="18" y1="18" x2="21" y2="21"></line><line x1="21" y1="18" x2="18" y2="21"></line></svg>',
+  },
+  {
+    action: 'copy-url',
+    label: 'URLをコピー',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5 v-2 a2.5 2.5 0 0 0-2.5-2.5 h-6 A2.5 2.5 0 0 0 4.5 6.5 v6 a2.5 2.5 0 0 0 2.5 2.5 h1.5"></path></svg>',
+  },
+];
+
+function inkFor(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex || '');
+  if (!match) return null;
+  const n = parseInt(match[1], 16);
+  const luminance = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return luminance > 0.6 ? '#4a3f14' : '#fff8dd';
+}
+
+api.onTabMenuInit((init) => {
+  document.body.classList.toggle('animations', init.animations !== false);
+  document.body.classList.toggle('incognito', Boolean(init.incognito));
+  if (init.activeTabColor) {
+    document.documentElement.style.setProperty('--active-tab', init.activeTabColor);
+    const ink = inkFor(init.activeTabColor);
+    if (ink) document.documentElement.style.setProperty('--active-tab-ink', ink);
+  }
+
+  tabMenu.hidden = true;
+  tabMenu.replaceChildren();
+  for (const item of TAB_MENU_ITEMS) {
+    if (item.separator) {
+      const separator = document.createElement('div');
+      separator.className = 'tab-menu-separator';
+      separator.setAttribute('role', 'separator');
+      tabMenu.appendChild(separator);
+      continue;
+    }
+    const button = document.createElement('button');
+    button.className = 'tab-menu-item';
+    button.setAttribute('role', 'menuitem');
+    if (item.disabledWhenSingleTab && init.tabCount <= 1) button.disabled = true;
+    button.innerHTML = item.icon;
+    const label = document.createElement('span');
+    label.textContent = item.label;
+    button.appendChild(label);
+    button.addEventListener('click', () => api.tabMenuAction(item.action));
+    tabMenu.appendChild(button);
+  }
+
+  void tabMenu.offsetWidth; // ポップアニメーションを最初から再生させる
+  tabMenu.hidden = false;
+  // 画面端で切れない位置に置く
+  const rect = tabMenu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(init.x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(init.y, window.innerHeight - rect.height - 8));
+  tabMenu.style.left = `${left}px`;
+  tabMenu.style.top = `${top}px`;
+  const first = tabMenu.querySelector('.tab-menu-item:not(:disabled)');
+  if (first) first.focus();
+});
+
+// 外側クリック・右クリック・ホイール（スクロール）で閉じる。
+// オーバーレイが全面を覆っているので、ページ側にクリックは届かない。
+document.addEventListener('pointerdown', (event) => {
+  if (!tabMenu.contains(event.target)) api.closeTabMenu();
+}, true);
+document.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  if (!tabMenu.contains(event.target)) api.closeTabMenu();
+}, true);
+document.addEventListener('wheel', () => api.closeTabMenu(), { passive: true });
+window.addEventListener('resize', () => api.closeTabMenu());
+window.addEventListener('blur', () => api.closeTabMenu());
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    api.closeTabMenu();
+    return;
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  const items = [...tabMenu.querySelectorAll('.tab-menu-item:not(:disabled)')];
+  if (items.length === 0) return;
+  event.preventDefault();
+  const index = items.indexOf(document.activeElement);
+  const next = event.key === 'ArrowDown'
+    ? items[(index + 1) % items.length]
+    : items[(index - 1 + items.length) % items.length];
+  if (next) next.focus();
+});
