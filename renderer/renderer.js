@@ -699,24 +699,34 @@ settingEls.autoUpdateCheck.addEventListener('change', () => {
 });
 
 // ---------- アップデートの控えめな通知 ----------
-// ダウンロード中と再起動待ちのときだけトップバーにピルを出す。
+// ダウンロード中・再起動待ち・空き容量不足で保留中のときだけピルを出す。
 // 閉じたらこのセッションでは出さない（tamago://about からは再起動できる）
 const updatePill = document.getElementById('update-pill');
 const updatePillText = document.getElementById('update-pill-text');
 const updateRestartButton = document.getElementById('update-restart');
 let updatePillDismissedFor = '';
 
+function formatUpdateBytes(bytes) {
+  if (bytes === null || bytes === undefined) return '不明';
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return '不明';
+  if (value >= 1024 * 1024 * 1024) return `約${(value / (1024 * 1024 * 1024)).toFixed(1)}GB`;
+  return `約${Math.ceil(value / (1024 * 1024))}MB`;
+}
+
 function renderUpdatePill(update) {
   const u = update || {};
   const key = `${u.status}:${u.version || ''}`;
-  if ((u.status !== 'downloading' && u.status !== 'ready')
+  if ((u.status !== 'downloading' && u.status !== 'ready' && u.status !== 'storage')
     || updatePillDismissedFor === key) {
     updatePill.hidden = true;
     return;
   }
   updatePillText.textContent = u.status === 'ready'
     ? `新しいtamago ${u.version} の準備ができました`
-    : `新しいtamago ${u.version} をダウンロード中… ${u.percent || 0}%`;
+    : u.status === 'storage'
+      ? `空き容量不足のため更新を保留中（必要 ${formatUpdateBytes(u.storageRequiredBytes)} / 空き ${formatUpdateBytes(u.storageFreeBytes)}）`
+      : `新しいtamago ${u.version} をダウンロード中… ${u.percent || 0}%`;
   updatePill.title = updatePillText.textContent;
   updateRestartButton.hidden = u.status !== 'ready';
   updatePill.hidden = false;
