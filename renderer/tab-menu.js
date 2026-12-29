@@ -50,9 +50,19 @@ function inkFor(hex) {
   return luminance > 0.6 ? '#4a3f14' : '#fff8dd';
 }
 
+function isDarkColor(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex || '');
+  if (!match) return false;
+  const n = parseInt(match[1], 16);
+  const luminance = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return luminance < 0.45;
+}
+
 api.onTabMenuInit((init) => {
   document.body.classList.toggle('animations', init.animations !== false);
   document.body.classList.toggle('incognito', Boolean(init.incognito));
+  document.body.classList.toggle('dark-theme', isDarkColor(init.bgColor));
+  if (init.bgColor) document.documentElement.style.setProperty('--bg', init.bgColor);
   if (init.activeTabColor) {
     document.documentElement.style.setProperty('--active-tab', init.activeTabColor);
     const ink = inkFor(init.activeTabColor);

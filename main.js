@@ -1116,9 +1116,7 @@ function layout(ctx) {
     + PANEL_GAP;
   if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
   x += PANEL_BORDER_INSET;
-  let y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
-  // アドレスバー補完もrenderer描画なので、下端までコンテンツを寄せる
-  if (ctx.addressSuggestBottom) y = Math.max(y, ctx.addressSuggestBottom + PANEL_GAP);
+  const y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
   active.view.setBounds({
     x,
     y,
@@ -1534,12 +1532,17 @@ function attachActiveView(ctx) {
     ctx.win.contentView.addChildView(active.view);
   }
   layout(ctx);
-  // メニュー表示中ならオーバーレイを最前面に戻す（コンテンツに埋もれさせない）
-  if (ctx.tabMenuTargetId !== null && ctx.tabMenuView
-    && children.includes(ctx.tabMenuView)
-    && children[children.length - 1] !== ctx.tabMenuView) {
-    ctx.win.contentView.removeChildView(ctx.tabMenuView);
-    ctx.win.contentView.addChildView(ctx.tabMenuView);
+  // メニュー／補完候補の表示中ならオーバーレイを最前面に戻す
+  // （コンテンツに埋もれさせない）
+  for (const overlay of [ctx.addressSuggestView, ctx.tabMenuView]) {
+    const showing = overlay === ctx.tabMenuView
+      ? ctx.tabMenuTargetId !== null
+      : ctx.addressSuggestOpen;
+    if (showing && overlay && children.includes(overlay)
+      && children[children.length - 1] !== overlay) {
+      ctx.win.contentView.removeChildView(overlay);
+      ctx.win.contentView.addChildView(overlay);
+    }
   }
 }
 
@@ -2306,6 +2309,9 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     sidebarCollapsed: false,
     tabMenuView: null, // タブ右クリックメニューの透明オーバーレイ
     tabMenuTargetId: null,
+    addressSuggestView: null, // アドレスバー補完の透明オーバーレイ
+    addressSuggestOpen: false,
+    addressSuggestGeneration: 0,
     closedTabs: [],
     downloads: [], // シークレット用（メモリ上だけ）
     pseudoMaximized: false,
@@ -2356,7 +2362,7 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
   });
   ctx.win.on('resize', () => { closeTabMenu(ctx); trackWindowBounds(ctx); });
   ctx.win.on('move', () => { closeTabMenu(ctx); trackWindowBounds(ctx); });
-  ctx.win.on('blur', () => closeTabMenu(ctx));
+  ctx.win.on('blur', () => { closeTabMenu(ctx); hideAddressSuggest(ctx, true); });
   ctx.win.on('restore', () => { attachActiveView(ctx); sendMaximized(ctx); });
   ctx.win.on('focus', () => attachActiveView(ctx));
   ctx.win.on('close', () => {
@@ -2486,6 +2492,7 @@ async function openTabMenu(ctx, tabId, x, y) {
     tabCount: ctx.tabs.size,
     animations: settings.animations !== false,
     incognito: ctx.incognito,
+    bgColor: settings.bgColor,
     activeTabColor: settings.activeTabColor,
   });
   view.webContents.focus();
@@ -2501,6 +2508,95 @@ function closeTabMenu(ctx) {
   if (ctx.win && !ctx.win.isDestroyed()) {
     ctx.win.webContents.send('tab-menu:closed');
     ctx.win.webContents.focus();
+  }
+}
+
+// アドレスバー補完候補も、コンテンツの上に重ねる透明オーバーレイViewで
+// 出す。以前はrenderer描画の候補に合わせてコンテンツを下へ寄せていたが、
+// メイン部分が押し込まれてずれるため廃止した。オーバーレイはトップバー
+// より下だけを覆うので、アドレスバーの入力・キー操作は奪わず、候補外の
+// クリックがページに届くこともない。
+function ensureAddressSuggestView(ctx) {
+  if (ctx.addressSuggestView && !ctx.addressSuggestView.webContents.isDestroyed()) {
+    return ctx.addressSuggestView;
+  }
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      ...(ctx.partition ? { partition: ctx.partition } : {}),
+    },
+  });
+  view.setBackgroundColor('#00000000');
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (event, targetUrl) => {
+    if (!targetUrl.startsWith('file://')) event.preventDefault();
+  });
+  ctx.addressSuggestView = view;
+  ctx.addressSuggestReady = wc.loadFile(
+    path.join(__dirname, 'renderer', 'address-suggest.html'),
+  ).catch(() => {});
+  return view;
+}
+
+async function showAddressSuggest(ctx, payload) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  const rawItems = payload && Array.isArray(payload.items) ? payload.items : [];
+  const items = rawItems.slice(0, 8).map((item) => ({
+    title: String((item && item.title) || '').slice(0, 500),
+    url: String((item && item.url) || '').slice(0, 8192),
+    favicon: String((item && item.favicon) || '').slice(0, 4096),
+    source: item && item.source === 'bookmark' ? 'bookmark' : '',
+  })).filter((item) => item.url);
+  if (items.length === 0) {
+    hideAddressSuggest(ctx);
+    return;
+  }
+  const view = ensureAddressSuggestView(ctx);
+  const generation = ++ctx.addressSuggestGeneration;
+  ctx.addressSuggestOpen = true;
+  const [width, height] = ctx.win.getContentSize();
+  const overlayTop = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+  view.setBounds({
+    x: 0,
+    y: overlayTop,
+    width,
+    height: Math.max(0, height - overlayTop),
+  });
+  const children = ctx.win.contentView.children;
+  if (children.includes(view)) ctx.win.contentView.removeChildView(view);
+  ctx.win.contentView.addChildView(view); // 最前面へ（フォーカスは奪わない）
+  await ctx.addressSuggestReady;
+  // 読み込み待ちの間に閉じられた／新しい候補に置き換わっていたら何もしない
+  if (generation !== ctx.addressSuggestGeneration || !ctx.addressSuggestOpen
+    || !ctx.win || ctx.win.isDestroyed()) return;
+  view.webContents.send('address-suggest:init', {
+    centerX: Number(payload.centerX) || 0,
+    top: Math.max(0, (Number(payload.top) || 0) - overlayTop),
+    selectedIndex: Number.isInteger(payload.selectedIndex) ? payload.selectedIndex : -1,
+    animate: Boolean(payload.animate),
+    items,
+    animations: settings.animations !== false,
+    incognito: ctx.incognito,
+    bgColor: settings.bgColor,
+    activeTabColor: settings.activeTabColor,
+  });
+}
+
+function hideAddressSuggest(ctx, notifyUi = false) {
+  if (!ctx) return;
+  ctx.addressSuggestGeneration += 1;
+  const wasOpen = ctx.addressSuggestOpen;
+  ctx.addressSuggestOpen = false;
+  if (ctx.win && !ctx.win.isDestroyed() && ctx.addressSuggestView
+    && ctx.win.contentView.children.includes(ctx.addressSuggestView)) {
+    ctx.win.contentView.removeChildView(ctx.addressSuggestView);
+  }
+  if (notifyUi && wasOpen && ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('address-suggest:closed');
   }
 }
 
@@ -2553,6 +2649,7 @@ ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   ctx.sidePanelOpen = false;
   ctx.sidebarCollapsed = false;
   closeTabMenu(ctx);
+  hideAddressSuggest(ctx);
   ctx.win.webContents.send('window:mode', { incognito: ctx.incognito });
   // タブはUIの読み込み完了前に作られるため、UI側が後から前面に来て
   // コンテンツを覆う競合があり得る。準備完了時点で付け直して最前面にする。
@@ -2650,10 +2747,33 @@ ipcMain.on('nav:zoom-reset', (event) => withCtx(event, (ctx) => {
     setTabZoom(ctx, active, settings.defaultZoom);
   }
 }));
-ipcMain.on('ui:address-suggest', (event, bottomEdge) => withCtx(event, (ctx) => {
-  const value = Number(bottomEdge);
-  ctx.addressSuggestBottom = Number.isFinite(value) && value > 0 ? Math.ceil(value) : 0;
-  layout(ctx);
+ipcMain.on('ui:address-suggest-show', (event, payload) => withCtx(event, (ctx) => {
+  showAddressSuggest(ctx, payload);
+}));
+ipcMain.on('ui:address-suggest-hide', (event) => withCtx(event, (ctx) => {
+  hideAddressSuggest(ctx);
+}));
+// 補完候補オーバーレイ側からの操作は、送信元がそのウィンドウの
+// オーバーレイViewであることを確認してから受ける
+function withAddressSuggestCtx(event, fn) {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return;
+  for (const ctx of windows) {
+    if (ctx.addressSuggestView && !ctx.addressSuggestView.webContents.isDestroyed()
+      && ctx.addressSuggestView.webContents === event.sender) {
+      fn(ctx);
+      return;
+    }
+  }
+}
+ipcMain.on('ui:address-suggest-choose', (event, url) => withAddressSuggestCtx(event, (ctx) => {
+  const value = String(url || '').slice(0, 8192);
+  hideAddressSuggest(ctx);
+  if (value && ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('address-suggest:choose', value);
+  }
+}));
+ipcMain.on('ui:address-suggest-overlay-close', (event) => withAddressSuggestCtx(event, (ctx) => {
+  hideAddressSuggest(ctx, true);
 }));
 
 ipcMain.on('nav:go', (event, input) => {

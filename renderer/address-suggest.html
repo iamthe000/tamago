@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src http: https: data: tamago:; style-src 'self'; script-src 'self'">
+<title>tamago</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="address-suggest-overlay">
+  <!-- アドレスバー補完専用の透明オーバーレイ。トップバーより下だけを覆い、
+       コンテンツの上に重ねるのでメイン部分は一切ずれない。
+       キーボードフォーカスはアドレスバー側に残し、候補外のクリックは
+       ここで受け止めてページに届かせない -->
+  <div id="address-suggest" role="listbox" hidden></div>
+  <script src="address-suggest-overlay.js"></script>
+</body>
+</html>

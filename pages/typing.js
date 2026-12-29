@@ -365,6 +365,7 @@ function applyTheme(state) {
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   document.documentElement.style.setProperty('--tamago-bg', bg);
   document.documentElement.style.setProperty('--tamago-text', luminance < 0.5 ? '#f5f0dd' : '#333');
+  document.body.classList.toggle('dark-theme', luminance < 0.45);
 }
 
 async function init() {
