@@ -756,12 +756,22 @@ function inkFor(hex) {
   return luminance > 0.6 ? '#4a3f14' : '#fff8dd';
 }
 
+function isDarkColor(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex || '');
+  if (!match) return false;
+  const n = parseInt(match[1], 16);
+  const luminance = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return luminance < 0.45;
+}
+
 function applyVisualSettings(settings) {
   const root = document.documentElement.style;
   if (settings.bgColor) {
     root.setProperty('--bg', settings.bgColor);
     const ink = inkFor(settings.bgColor);
     if (ink) root.setProperty('--title-ink', ink);
+    // 暗い背景ではパネル・タブ等の面色も暗くする（style.cssのbody.dark-theme）
+    document.body.classList.toggle('dark-theme', isDarkColor(settings.bgColor));
   }
   if (settings.topbarColor) {
     root.setProperty('--topbar', settings.topbarColor);
@@ -1081,75 +1091,65 @@ reloadButton.addEventListener('click', () => {
 // ---------- アドレスバー補完 ----------
 // 履歴とブックマークから候補を出す。設定でオフにでき、
 // シークレットでは履歴候補を出さない。候補を選ばなければ従来通り。
-const addressSuggestBox = document.getElementById('address-suggest');
 let addressSuggestions = [];
 let addressSuggestIndex = -1;
+let addressSuggestOpen = false;
+let addressBlurTimer = null;
 
 function closeAddressSuggest() {
-  if (addressSuggestBox.hidden && addressSuggestions.length === 0) return;
-  addressSuggestBox.hidden = true;
-  addressSuggestBox.replaceChildren();
+  if (!addressSuggestOpen && addressSuggestions.length === 0) return;
+  addressSuggestOpen = false;
   addressSuggestions = [];
   addressSuggestIndex = -1;
-  api.setAddressSuggestReserve(0);
+  api.hideAddressSuggest();
 }
 
 function openAddressSuggestion(item) {
+  if (addressBlurTimer) clearTimeout(addressBlurTimer);
+  addressBlurTimer = null;
+  const url = typeof item === 'string' ? item : item.url;
   closeAddressSuggest();
   addressDirty = false;
-  address.value = item.url;
-  api.go(item.url);
+  address.value = url;
+  api.go(url);
   address.blur();
 }
 
+// 候補はコンテンツの上に重ねる透明オーバーレイViewで出す。
+// renderer内で描くとコンテンツViewに覆われ、寄せるとメイン部分が
+// ずれて見えるため。入力とキー操作はアドレスバー側に残る。
 function renderAddressSuggest() {
-  addressSuggestBox.replaceChildren();
-  addressSuggestions.forEach((item, index) => {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'address-suggest-item' + (index === addressSuggestIndex ? ' selected' : '');
-    row.setAttribute('role', 'option');
-    row.setAttribute('aria-selected', index === addressSuggestIndex ? 'true' : 'false');
-    if (item.favicon) {
-      const img = document.createElement('img');
-      img.className = 'address-suggest-icon';
-      img.alt = '';
-      img.referrerPolicy = 'no-referrer';
-      img.src = item.favicon;
-      img.addEventListener('error', () => { img.remove(); });
-      row.appendChild(img);
-    }
-    const texts = document.createElement('span');
-    texts.className = 'address-suggest-texts';
-    const title = document.createElement('span');
-    title.className = 'address-suggest-title';
-    title.textContent = item.title || item.url;
-    const url = document.createElement('span');
-    url.className = 'address-suggest-url';
-    url.textContent = item.url;
-    texts.append(title, url);
-    row.appendChild(texts);
-    if (item.source === 'bookmark') {
-      const badge = document.createElement('span');
-      badge.className = 'address-suggest-badge';
-      badge.textContent = 'ブックマーク';
-      row.appendChild(badge);
-    }
-    // blurより先に拾い、アドレスバーのフォーカスを奪わない
-    row.addEventListener('mousedown', (event) => {
-      event.preventDefault();
-      openAddressSuggestion(item);
-    });
-    addressSuggestBox.appendChild(row);
-  });
-  addressSuggestBox.hidden = addressSuggestions.length === 0;
-  if (!addressSuggestBox.hidden) {
-    const rect = addressSuggestBox.getBoundingClientRect();
-    api.setAddressSuggestReserve(rect.bottom);
-  } else {
-    api.setAddressSuggestReserve(0);
+  if (addressSuggestions.length === 0) {
+    closeAddressSuggest();
+    return;
   }
+  const rect = document.getElementById('address-form').getBoundingClientRect();
+  const animate = !addressSuggestOpen;
+  addressSuggestOpen = true;
+  api.showAddressSuggest({
+    centerX: rect.left + rect.width / 2,
+    top: rect.bottom + 6,
+    selectedIndex: addressSuggestIndex,
+    animate,
+    items: addressSuggestions.map((item) => ({
+      title: item.title || '',
+      url: item.url,
+      favicon: item.favicon || '',
+      source: item.source || '',
+    })),
+  });
 }
+
+api.onAddressSuggestChoose((url) => {
+  if (typeof url === 'string' && url) openAddressSuggestion(url);
+});
+api.onAddressSuggestClosed(() => {
+  // オーバーレイ側の外側クリック等で閉じた。アドレスバーの編集も終える
+  addressSuggestOpen = false;
+  addressSuggestions = [];
+  addressSuggestIndex = -1;
+  if (document.activeElement === address) address.blur();
+});
 
 function updateAddressSuggest() {
   const settings = dataState.settings || {};
@@ -1185,11 +1185,22 @@ address.addEventListener('input', () => {
   addressDirty = true;
   updateAddressSuggest();
 });
-address.addEventListener('focus', () => address.select());
+address.addEventListener('focus', () => {
+  if (addressBlurTimer) clearTimeout(addressBlurTimer);
+  addressBlurTimer = null;
+  address.select();
+});
 address.addEventListener('blur', () => {
-  closeAddressSuggest();
-  addressDirty = false;
-  address.value = currentUrl; // 編集をやめたら現在のURLに戻す
+  // 候補クリックは別Viewから届くため、blurで即閉じると選択が
+  // 間に合わないことがある。少しだけ待ってから閉じる
+  if (addressBlurTimer) clearTimeout(addressBlurTimer);
+  addressBlurTimer = setTimeout(() => {
+    addressBlurTimer = null;
+    if (document.activeElement === address) return;
+    closeAddressSuggest();
+    addressDirty = false;
+    address.value = currentUrl; // 編集をやめたら現在のURLに戻す
+  }, 150);
 });
 address.addEventListener('keydown', (event) => {
   if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && addressSuggestions.length > 0) {
@@ -1203,7 +1214,7 @@ address.addEventListener('keydown', (event) => {
   }
   if (event.key === 'Escape') {
     event.stopPropagation();
-    if (!addressSuggestBox.hidden) {
+    if (addressSuggestOpen) {
       closeAddressSuggest(); // まず候補だけ閉じる
       return;
     }
