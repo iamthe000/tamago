@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'">
+<title>tamago</title>
+<link rel="icon" href="/egg.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/internal.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="page-head">
+    <svg width="34" height="42" viewBox="0 0 72 88" aria-hidden="true">
+      <path d="M36 3 C50 3 66 34 66 55 A30 30 0 1 1 6 55 C6 34 22 3 36 3 Z"
+            fill="#ffffff" stroke="#222" stroke-width="3"></path>
+      <circle cx="36" cy="56" r="15" fill="#f6c453" stroke="#222" stroke-width="2.5"></circle>
+      <g id="head-sunglasses" hidden>
+        <path d="M4 38 L14 40 M68 38 L58 40" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+        <rect x="12" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+        <rect x="40" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+        <path d="M32 39 Q36 36 40 39" fill="none" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+        <path d="M16 38 L24 45 M44 38 L52 45" stroke="#f6df9a" stroke-width="2.4" stroke-linecap="round"></path>
+      </g>
+    </svg>
+    <h1 id="page-title">tamago</h1>
+  </header>
+  <main id="content">
+  <!-- JSが読み込めなくても真っ白にならないための静的な表示。
+       internal.js が描画するときに置き換える -->
+  <section class="card"><p class="note">読み込み中です。表示が変わらない場合は再読み込みしてみてください。</p></section>
+</main>
+</div>
+<script src="/internal.js"></script>
+</body>
+</html>

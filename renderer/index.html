@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src http: https: data: tamago:; style-src 'self'; script-src 'self'">
+<title>tamago</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 自前タイトルバー。ドラッグで移動、ダブルクリックで最大化切替（app-regionの標準動作） -->
+  <header id="titlebar">
+    <div id="title-left">
+      <svg id="title-logo" viewBox="0 0 72 88" aria-hidden="true">
+        <path d="M36 3 C50 3 66 34 66 55 A30 30 0 1 1 6 55 C6 34 22 3 36 3 Z"
+              fill="#ffffff" stroke="#222" stroke-width="3"></path>
+        <circle cx="36" cy="56" r="15" fill="#f6c453" stroke="#222" stroke-width="2.5"></circle>
+        <!-- シークレットモードでは卵がサングラスを掛ける -->
+        <g id="logo-sunglasses">
+          <path d="M4 38 L14 40 M68 38 L58 40" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+          <rect x="12" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+          <rect x="40" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+          <path d="M32 39 Q36 36 40 39" fill="none" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+          <path d="M16 38 L24 45 M44 38 L52 45" stroke="#f6df9a" stroke-width="2.4" stroke-linecap="round"></path>
+        </g>
+      </svg>
+      <span id="title-name">tamago</span>
+      <span id="incognito-badge">シークレット</span>
+    </div>
+    <div id="window-controls">
+      <button id="win-minimize" title="最小化">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="5" y1="17" x2="19" y2="17"></line>
+        </svg>
+      </button>
+      <button id="win-maximize" title="最大化">
+        <svg class="icon icon-maximize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="5.5" y="5.5" width="13" height="13" rx="2.5"></rect>
+        </svg>
+        <svg class="icon icon-restore" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="4.5" y="9" width="11" height="11" rx="2.5"></rect>
+          <path d="M9 9V6.5A2.5 2.5 0 0 1 11.5 4h6A2.5 2.5 0 0 1 20 6.5v6A2.5 2.5 0 0 1 17.5 15H15"></path>
+        </svg>
+      </button>
+      <button id="win-close" title="閉じる">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="app">
+    <aside id="sidebar">
+      <div id="sidebar-top">
+        <form id="sidebar-search" title="新しいタブで検索">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.5"></circle>
+            <line x1="15.8" y1="15.8" x2="20.5" y2="20.5"></line>
+          </svg>
+          <input id="sidebar-search-input" type="text" placeholder="検索" spellcheck="false" autocomplete="off">
+        </form>
+        <!-- 縦タブの格納／展開。タグ型の形だけ（中身の記号は描かない） -->
+        <button id="sidebar-toggle" title="縦タブを格納">
+          <svg viewBox="0 0 40 28" aria-hidden="true">
+            <polygon points="14,1.5 38.5,1.5 38.5,26.5 14,26.5 1.5,14"
+                     fill="#fff" stroke="#222" stroke-width="1.5" stroke-linejoin="round"></polygon>
+          </svg>
+        </button>
+      </div>
+      <div id="tab-scroll">
+        <div id="tab-list"></div>
+        <button id="new-tab" title="新しいタブ (Ctrl+T)">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </button>
+      </div>
+      <div id="sidebar-actions">
+        <!-- シークレットウィンドウ。サングラスマークだけ -->
+        <button id="new-incognito" title="シークレットウィンドウを開く (Ctrl+Shift+N)" aria-label="シークレットウィンドウを開く">
+          <svg class="icon icon-sunglasses" viewBox="0 0 36 20" aria-hidden="true">
+            <path d="M1 5 L6 6.5 M35 5 L30 6.5" fill="none" stroke="#222" stroke-width="2" stroke-linecap="round"></path>
+            <rect x="4" y="5" width="12" height="11" rx="4.5" fill="#222"></rect>
+            <rect x="20" y="5" width="12" height="11" rx="4.5" fill="#222"></rect>
+            <path d="M16 8.5 Q18 6.5 20 8.5" fill="none" stroke="#222" stroke-width="2" stroke-linecap="round"></path>
+            <path d="M7 8.5 L11.5 13 M23 8.5 L27.5 13" fill="none" stroke="#f6df9a" stroke-width="1.8" stroke-linecap="round"></path>
+          </svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ブックマーク等のパネル。WebContentsViewに隠れないよう列として開く -->
+    <section id="side-panel" hidden>
+      <header id="side-panel-header">
+        <h2 id="side-panel-title"></h2>
+        <button id="side-panel-close" title="パネルを閉じる (Esc)">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+          </svg>
+        </button>
+      </header>
+
+      <div id="side-panel-body">
+        <div class="panel-page" id="page-bookmarks">
+          <button class="pill-button" id="bookmark-toggle-current">現在のページをブックマーク</button>
+          <p class="panel-note">クリックで今のタブ、Ctrl+クリックで新しいタブに開きます。</p>
+          <p class="panel-note" id="bookmark-note" hidden>シークレットで付けたブックマークも通常ウィンドウと共通で保存されます。</p>
+          <ul class="item-list" id="bookmark-list"></ul>
+        </div>
+
+        <div class="panel-page" id="page-downloads">
+          <button class="pill-button" id="download-clear">完了したものを消す</button>
+          <p class="panel-note" id="download-note">保存先はダウンロードフォルダです。</p>
+          <ul class="item-list" id="download-list"></ul>
+        </div>
+
+        <div class="panel-page" id="page-history">
+          <form id="history-filter-form">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5"></circle>
+              <line x1="15.8" y1="15.8" x2="20.5" y2="20.5"></line>
+            </svg>
+            <input id="history-filter" type="text" placeholder="履歴を検索" spellcheck="false" autocomplete="off">
+          </form>
+          <button class="pill-button" id="history-clear">履歴をすべて消す</button>
+          <p class="panel-note" id="history-note" hidden>シークレットモードでは履歴を記録しません。</p>
+          <ul class="item-list" id="history-list"></ul>
+        </div>
+
+        <div class="panel-page" id="page-settings">
+          <h3>テーマ</h3>
+          <div class="choice-row" id="theme-presets">
+            <button type="button" class="preset" data-bg="#f6df9a" data-topbar="#8a7d4f" data-active="#fbeec0"><span class="swatch swatch-tamago"></span>tamago</button>
+            <button type="button" class="preset" data-bg="#d9ecd2" data-topbar="#5f7d5a" data-active="#e6f3df"><span class="swatch swatch-matcha"></span>まっちゃ</button>
+            <button type="button" class="preset" data-bg="#f7dbe4" data-topbar="#9a6a7d" data-active="#fbe9f0"><span class="swatch swatch-sakura"></span>さくら</button>
+            <button type="button" class="preset" data-bg="#d3e4f5" data-topbar="#5a7191" data-active="#e3eefb"><span class="swatch swatch-sora"></span>そら</button>
+            <button type="button" class="preset" data-bg="#3c3a4a" data-topbar="#55506e" data-active="#d8d2ec"><span class="swatch swatch-yoru"></span>よる</button>
+          </div>
+          <div class="setting-row">
+            <label for="setting-bg-color">背景色</label>
+            <input id="setting-bg-color" type="color">
+          </div>
+          <div class="setting-row">
+            <label for="setting-topbar-color">上のバーの色</label>
+            <input id="setting-topbar-color" type="color">
+          </div>
+          <div class="setting-row">
+            <label for="setting-active-color">選択中タブの色</label>
+            <input id="setting-active-color" type="color">
+          </div>
+
+          <h3>サイズ</h3>
+          <div class="setting-row">
+            <label for="setting-sidebar-width">サイドバーの幅</label>
+            <input id="setting-sidebar-width" type="range" min="160" max="320" step="4">
+            <span class="setting-value" id="value-sidebar-width"></span>
+          </div>
+          <div class="setting-row">
+            <label for="setting-tab-height">タブの高さ</label>
+            <input id="setting-tab-height" type="range" min="28" max="48" step="1">
+            <span class="setting-value" id="value-tab-height"></span>
+          </div>
+          <div class="setting-row">
+            <label for="setting-tab-font">タブの文字</label>
+            <input id="setting-tab-font" type="range" min="11" max="16" step="1">
+            <span class="setting-value" id="value-tab-font"></span>
+          </div>
+
+          <h3>検索エンジン</h3>
+          <div class="choice-row" id="setting-search-engine">
+            <label><input type="radio" name="search-engine" value="duckduckgo"><span>DuckDuckGo</span></label>
+            <label><input type="radio" name="search-engine" value="google"><span>Google</span></label>
+            <label><input type="radio" name="search-engine" value="bing"><span>Bing</span></label>
+          </div>
+
+          <h3>起動時</h3>
+          <div class="choice-row" id="setting-startup-mode">
+            <label><input type="radio" name="startup-mode" value="restore"><span>前回のタブ</span></label>
+            <label><input type="radio" name="startup-mode" value="start"><span>スタートページ</span></label>
+            <label><input type="radio" name="startup-mode" value="url"><span>指定ページ</span></label>
+          </div>
+          <input id="setting-startup-url" class="setting-text" type="text" placeholder="起動時に開くURL" spellcheck="false" autocomplete="off">
+          <input id="setting-home-url" class="setting-text" type="text" placeholder="ホームボタンで開くURL（空ならスタートページ）" spellcheck="false" autocomplete="off">
+
+          <h3>タブ休止</h3>
+          <div class="setting-row">
+            <label for="setting-tab-sleep">使っていないタブを休ませる</label>
+            <input id="setting-tab-sleep" type="range" min="0" max="120" step="5">
+            <span class="setting-value" id="value-tab-sleep"></span>
+          </div>
+          <p class="panel-note">休んだタブは中身を捨ててメモリを空け、開いたときに読み直します。0分で無効。音が鳴っているタブは休ませません。</p>
+
+          <h3>最大化</h3>
+          <div class="setting-row">
+            <label for="setting-max-margin">最大化時の下の余白</label>
+            <input id="setting-max-margin" type="range" min="0" max="120" step="2">
+            <span class="setting-value" id="value-max-margin"></span>
+          </div>
+          <p class="panel-note">タスクバーまで覆ってしまう環境（WSLgなど）でだけ効きます。タスクバーが正しく除かれる環境では余白は作りません。</p>
+
+          <h3>ダウンロード</h3>
+          <p class="panel-note" id="setting-download-dir-label">保存先: ダウンロードフォルダ</p>
+          <button class="pill-button" id="setting-download-dir-pick">フォルダを選ぶ</button>
+          <button class="pill-button" id="setting-download-dir-clear">既定に戻す</button>
+          <label class="check-row">
+            <input id="setting-download-ask" type="checkbox">
+            <span>ダウンロード時にファイル名を設定できるようにする</span>
+          </label>
+          <p class="panel-note">オンにすると、ダウンロード前にダイアログが出てファイル名を編集できます（保存先フォルダの変更も可）。オフなら確認なしで保存します。</p>
+
+          <h3>ページ</h3>
+          <div class="setting-row">
+            <label for="setting-zoom">ズーム</label>
+            <input id="setting-zoom" type="range" min="50" max="200" step="10">
+            <span class="setting-value" id="value-zoom"></span>
+          </div>
+          <div class="setting-row">
+            <label for="setting-font-size">文字サイズ</label>
+            <input id="setting-font-size" type="range" min="12" max="20" step="1">
+            <span class="setting-value" id="value-font-size"></span>
+          </div>
+          <p class="panel-note">文字サイズは新しく開くタブから効きます。設定はすぐに保存され、シークレットウィンドウと共通です（履歴は残りません）。</p>
+          <p class="panel-note" id="settings-incognito-note" hidden>シークレットでは見た目は暗いままですが、テーマの変更は通常ウィンドウ側に保存・反映されます。</p>
+
+          <h3>初期化</h3>
+          <button class="pill-button" id="setting-reset">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 12a8 8 0 1 0 2.34-5.66"></path>
+              <polyline points="3.5,3 3.5,8 8.5,8"></polyline>
+            </svg>
+            <span>設定を初期化する</span>
+          </button>
+          <p class="panel-note">テーマ・サイズ・検索エンジン・タブ休止・余白・ダウンロード先・ズームなどをすべて既定値に戻します。ブックマーク・履歴・ダウンロード記録・開いているタブは消えません。</p>
+        </div>
+      </div>
+    </section>
+
+    <main id="panel">
+      <header id="topbar">
+        <div id="nav-buttons">
+          <button id="back" title="戻る (Alt+左)">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15,5 8,12 15,19"></polyline>
+            </svg>
+          </button>
+          <button id="forward" title="進む (Alt+右)">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9,5 16,12 9,19"></polyline>
+            </svg>
+          </button>
+          <button id="reload" title="再読み込み (Ctrl+R)">
+            <svg class="icon icon-reload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 12a8 8 0 1 1-2.34-5.66"></path>
+              <polyline points="20.5,3 20.5,8 15.5,8"></polyline>
+            </svg>
+            <svg class="icon icon-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+            </svg>
+          </button>
+          <button id="home" title="ホーム">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.5 11 L12 4.5 L19.5 11"></path>
+              <path d="M6.5 9.5 V19 H17.5 V9.5"></path>
+            </svg>
+          </button>
+        </div>
+
+        <form id="address-form">
+          <input id="address" type="text" placeholder="URLを入力、または検索" spellcheck="false" autocomplete="off">
+        </form>
+
+        <form id="find-form" title="ページ内検索 (Ctrl+F)">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.5"></circle>
+            <line x1="15.8" y1="15.8" x2="20.5" y2="20.5"></line>
+          </svg>
+          <input id="find-input" type="text" placeholder="ページ内検索" spellcheck="false" autocomplete="off">
+          <span id="find-count"></span>
+        </form>
+
+        <button id="download-toast" hidden title="ダウンロード一覧を開く">
+          <span id="download-toast-text"></span>
+        </button>
+
+        <div id="top-icons">
+          <button id="icon-bookmarks" title="ブックマーク (Ctrl+D)">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 5.5h6l2 2.5h10V19H3z"></path>
+            </svg>
+          </button>
+          <button id="icon-downloads" title="ダウンロード (Ctrl+J)">
+            <svg class="download-ring" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle class="download-ring-track" cx="12" cy="12" r="10"></circle>
+              <circle class="download-ring-bar" cx="12" cy="12" r="10"></circle>
+            </svg>
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="4" x2="12" y2="15"></line>
+              <polyline points="7,10.5 12,15.5 17,10.5"></polyline>
+              <path d="M4 19.5h16"></path>
+            </svg>
+            <span id="download-badge" hidden></span>
+          </button>
+          <button id="icon-history" title="履歴 (Ctrl+H)">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.5 12a7.5 7.5 0 1 1 2.2 5.3"></path>
+              <polyline points="4.5,12 4.5,17.5 10,17.5"></polyline>
+              <polyline points="12,8 12,12.5 15,14.5"></polyline>
+            </svg>
+          </button>
+          <button id="icon-settings" title="設定">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3.2"></circle>
+              <path d="M12 3v2.8M12 18.2V21M3 12h2.8M18.2 12H21M5.6 5.6l2 2M16.4 16.4l2 2M18.4 5.6l-2 2M7.6 16.4l-2 2"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+      <section id="content"></section>
+    </main>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

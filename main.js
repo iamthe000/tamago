@@ -1,0 +1,2460 @@
+const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, screen, dialog, protocol } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { pathToFileURL } = require('url');
+
+app.setName('tamago');
+
+// tamago:// の内部ページ用カスタムプロトコル。
+// standard + secure にして、通常のWebページと同じ扱いで表示する。
+// 配信するのはホワイトリストのファイルだけ（setupTamagoProtocol 参照）。
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'tamago', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+// レイアウト定数。renderer/style.css の値と必ず一致させること。
+// サイドバー幅だけは設定で変わる（settings.sidebarWidth）。
+const TITLEBAR_HEIGHT = 40;
+const OUTER_MARGIN = 14;
+const SIDEBAR_COLLAPSED_WIDTH = 64;
+const PANEL_GAP = 14;
+const SIDE_PANEL_WIDTH = 300;
+const TOPBAR_HEIGHT = 42;
+const CONTENT_INSET_X = 8;
+const CONTENT_INSET_TOP = 6;
+
+// スタートページも tamago://newtab として配信する（実ファイルパスを見せない）
+const START_PAGE_BASE = 'tamago://newtab';
+
+// tamago:// の内部ページ。ホスト名 → 配信ファイルのホワイトリスト。
+// ここに無いホストはエラー案内ページ（internal.js が一覧を出す）。
+const INTERNAL_PAGES = {
+  settings: 'internal.html',
+  history: 'internal.html',
+  bookmarks: 'internal.html',
+  downloads: 'internal.html',
+  about: 'internal.html',
+  version: 'internal.html',
+  error: 'internal.html',
+  newtab: 'start.html',
+  typing: 'typing.html',
+};
+const INTERNAL_ASSETS = {
+  '/internal.css': ['internal.css', 'text/css; charset=utf-8'],
+  '/internal.js': ['internal.js', 'text/javascript; charset=utf-8'],
+  '/typing.js': ['typing.js', 'text/javascript; charset=utf-8'],
+  '/start.css': ['start.css', 'text/css; charset=utf-8'],
+  '/start.js': ['start.js', 'text/javascript; charset=utf-8'],
+  '/egg.svg': ['egg.svg', 'image/svg+xml'],
+};
+const EGG_FAVICON = 'tamago://assets/egg.svg';
+
+function isTamagoUrl(url) {
+  return typeof url === 'string' && /^tamago:/i.test(url);
+}
+function tamagoHost(url) {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+// 真っ白問題などの診断ログ。プライバシーのため、URLは tamago:// の
+// ホスト名だけを残し、外部サイトはスキームだけにする（パスやクエリは残さない）。
+function diagUrl(url) {
+  if (isTamagoUrl(url)) return `tamago://${tamagoHost(url) || '(unknown)'}`;
+  try {
+    return new URL(url).protocol.replace(':', '');
+  } catch {
+    return '(invalid)';
+  }
+}
+function diag(event, details = {}) {
+  try {
+    console.warn('[tamago]', event, details);
+  } catch {
+    // ログで落とさない
+  }
+}
+
+const SEARCH_ENGINES = {
+  duckduckgo: { label: 'DuckDuckGo', url: 'https://duckduckgo.com/?q=' },
+  google: { label: 'Google', url: 'https://www.google.com/search?q=' },
+  bing: { label: 'Bing', url: 'https://www.bing.com/search?q=' },
+};
+
+const DEFAULT_SETTINGS = {
+  // 設定形式の版。2で「ダウンロード確認は既定オフ」を徹底するため、
+  // 旧設定から引き継がれてオンになっていた確認ダイアログを一度オフに戻す
+  settingsVersion: 2,
+  searchEngine: 'duckduckgo',
+  startupMode: 'restore', // 'restore' | 'start' | 'url'
+  startupUrl: '',
+  homeUrl: '',
+  // 外観
+  bgColor: '#f6df9a', // 背景（卵色）
+  topbarColor: '#8a7d4f', // オリーブバー
+  activeTabColor: '#fbeec0', // アクティブタブ
+  sidebarWidth: 212,
+  tabHeight: 34,
+  tabFontSize: 13,
+  // 動作
+  tabSleepMinutes: 30, // 0で無効
+  maximizeBottomMargin: 48, // workAreaがタスクバーを除いていない環境での下余白
+  // ダウンロード
+  downloadDir: '', // 空ならOSのダウンロードフォルダ
+  // ダウンロード時にファイル名を設定できるようにする（保存ダイアログを出す。
+  // フォルダの変更もそのダイアログでできる）。既定はオフ。
+  downloadAskFilename: false,
+  // ページ
+  defaultZoom: 1,
+  fontSize: 16,
+};
+
+function clampNumber(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function validColor(value, fallback) {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : fallback;
+}
+
+// 設定の検証。壊れた・範囲外の値は既定値や範囲内に丸める。
+function sanitizeSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = { ...DEFAULT_SETTINGS };
+  if (Object.hasOwn(SEARCH_ENGINES, src.searchEngine)) out.searchEngine = src.searchEngine;
+  if (['restore', 'start', 'url'].includes(src.startupMode)) out.startupMode = src.startupMode;
+  // 起動/ホームURLに javascript: 等を保存させない（入力はアドレスバー判定を通すが念のため）
+  const safePageUrl = (value) => (typeof value === 'string'
+    && !/^\s*(javascript|data|vbscript):/i.test(value) ? value.slice(0, 2048) : '');
+  out.startupUrl = safePageUrl(src.startupUrl);
+  out.homeUrl = safePageUrl(src.homeUrl);
+  out.bgColor = validColor(src.bgColor, DEFAULT_SETTINGS.bgColor);
+  out.topbarColor = validColor(src.topbarColor, DEFAULT_SETTINGS.topbarColor);
+  out.activeTabColor = validColor(src.activeTabColor, DEFAULT_SETTINGS.activeTabColor);
+  out.sidebarWidth = Math.round(clampNumber(src.sidebarWidth, 160, 320, DEFAULT_SETTINGS.sidebarWidth));
+  out.tabHeight = Math.round(clampNumber(src.tabHeight, 28, 48, DEFAULT_SETTINGS.tabHeight));
+  out.tabFontSize = Math.round(clampNumber(src.tabFontSize, 11, 16, DEFAULT_SETTINGS.tabFontSize));
+  out.tabSleepMinutes = Math.round(clampNumber(src.tabSleepMinutes, 0, 240, DEFAULT_SETTINGS.tabSleepMinutes));
+  out.maximizeBottomMargin = Math.round(
+    clampNumber(src.maximizeBottomMargin, 0, 200, DEFAULT_SETTINGS.maximizeBottomMargin),
+  );
+  if (typeof src.downloadDir === 'string') out.downloadDir = src.downloadDir.slice(0, 1024);
+  // ダウンロード確認ダイアログは、明示的にオンにした人だけに出す。
+  // 旧設定 downloadAsk（保存前に保存先を確認する）からは引き継がない。
+  // さらに、旧設定からの移行で downloadAskFilename がオンとして
+  // 保存されてしまったプロファイルも、設定形式2への移行時に一度オフへ
+  // 戻す（Chrome式に、既定は確認なしで勝手にダウンロードする）。
+  // 移行後に設定画面でオンにし直したものは、そのまま尊重する。
+  const settingsVersion = Number(src.settingsVersion) || 1;
+  out.settingsVersion = DEFAULT_SETTINGS.settingsVersion;
+  out.downloadAskFilename = settingsVersion >= 2
+    ? Boolean(src.downloadAskFilename)
+    : false;
+  out.defaultZoom = clampNumber(src.defaultZoom, 0.5, 2, DEFAULT_SETTINGS.defaultZoom);
+  out.fontSize = Math.round(clampNumber(src.fontSize, 12, 20, DEFAULT_SETTINGS.fontSize));
+  return out;
+}
+
+// ---------- userData へのJSON保存 ----------
+function dataPath(name) {
+  return path.join(app.getPath('userData'), name);
+}
+
+function readJson(name, fallback) {
+  const file = dataPath(name);
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return fallback; // ファイルが無いのは通常
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return parsed === null || parsed === undefined ? fallback : parsed;
+  } catch {
+    // 壊れたJSONを次の保存で黙って上書きしないよう退避しておく
+    try { fs.renameSync(file, `${file}.bak`); } catch { /* 退避失敗でも続行 */ }
+    diag('corrupt-json-backed-up', { name });
+    return fallback;
+  }
+}
+
+function writeJson(name, value) {
+  try {
+    const file = dataPath(name);
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2));
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    // 保存に失敗してもブラウザ自体は止めないが、痕跡は残す
+    diag('write-json-failed', {
+      name,
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+  }
+}
+
+let settings = { ...DEFAULT_SETTINGS };
+let bookmarks = []; // { id, title, url, createdAt }
+let history = []; // { id, title, url, visitedAt } 新しい順
+let downloads = []; // 通常ウィンドウのダウンロード記録
+let typingBest = null; // タイピングゲームのベスト { score, accuracy, wpm, date }
+const downloadItems = new Map(); // id -> { item, ctx, entry }
+let nextDataId = 1;
+
+function loadData() {
+  settings = sanitizeSettings(readJson('settings.json', {}));
+
+  // 保存データの型・上限・IDを正規化する。壊れたデータで表示や削除が
+  // 破綻しないよう、文字列化・切り詰め・IDの振り直しまでここでやる。
+  const seenIds = new Set();
+  const normalizeId = (item) => {
+    let id = Number(item && item.id);
+    if (!Number.isFinite(id) || id <= 0 || seenIds.has(id)) {
+      id = 1;
+      while (seenIds.has(id)) id += 1;
+    }
+    seenIds.add(id);
+    return id;
+  };
+  const asText = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+
+  const savedBookmarks = readJson('bookmarks.json', []);
+  bookmarks = Array.isArray(savedBookmarks)
+    ? savedBookmarks
+        .filter((b) => b && isOpenableUrl(b.url))
+        .slice(0, 1000)
+        .map((b) => ({
+          id: normalizeId(b),
+          title: asText(b.title, 500) || b.url,
+          url: b.url.slice(0, 4096),
+          createdAt: Number(b.createdAt) || 0,
+        }))
+    : [];
+  const savedHistory = readJson('history.json', []);
+  history = Array.isArray(savedHistory)
+    ? savedHistory
+        .filter((h) => h && isOpenableUrl(h.url))
+        .slice(0, 500)
+        .map((h) => ({
+          id: normalizeId(h),
+          title: asText(h.title, 500) || h.url,
+          url: h.url.slice(0, 4096),
+          visitedAt: Number(h.visitedAt) || 0,
+        }))
+    : [];
+  const savedDownloads = readJson('downloads.json', []);
+  downloads = Array.isArray(savedDownloads)
+    ? savedDownloads
+        .filter((d) => d && typeof d.filename === 'string')
+        .slice(0, 100)
+        .map((d) => ({
+          id: normalizeId(d),
+          filename: d.filename.slice(0, 255),
+          path: asText(d.path, 4096),
+          url: asText(d.url, 4096),
+          total: Math.max(0, Number(d.total) || 0),
+          received: Math.max(0, Number(d.received) || 0),
+          // 前回終了時に進行中だったものは中断として扱う
+          state: ['completed', 'cancelled', 'interrupted'].includes(d.state)
+            ? d.state
+            : 'interrupted',
+          finished: true,
+          startedAt: Number(d.startedAt) || 0,
+          windowId: null,
+        }))
+    : [];
+
+  const savedBest = readJson('typing.json', null);
+  typingBest = savedBest && Number.isFinite(Number(savedBest.score))
+    ? {
+      score: Math.max(0, Math.round(Number(savedBest.score))),
+      accuracy: clampNumber(savedBest.accuracy, 0, 100, 0),
+      wpm: Math.max(0, Math.round(Number(savedBest.wpm) || 0)),
+      date: Number(savedBest.date) || 0,
+    }
+    : null;
+
+  const ids = [...bookmarks, ...history, ...downloads].map((item) => Number(item.id) || 0);
+  nextDataId = Math.max(0, ...ids) + 1;
+}
+
+function saveSettings() { writeJson('settings.json', settings); }
+function saveBookmarks() { writeJson('bookmarks.json', bookmarks); }
+function saveDownloads() { writeJson('downloads.json', downloads.slice(0, 100)); }
+
+// 履歴は遷移のたびに書くと同期書き込みが嵩むので間引く
+let historySaveTimer = null;
+function saveHistory() {
+  if (historySaveTimer) return;
+  historySaveTimer = setTimeout(() => {
+    historySaveTimer = null;
+    writeJson('history.json', history.slice(0, 500));
+  }, 800);
+}
+function flushHistory() {
+  if (historySaveTimer) {
+    clearTimeout(historySaveTimer);
+    historySaveTimer = null;
+  }
+  writeJson('history.json', history.slice(0, 500));
+}
+
+// ---------- ウィンドウごとの状態 ----------
+// 通常ウィンドウとシークレットウィンドウを同時に持てるよう、
+// タブ・パネル・最大化などの状態はすべて ctx（ウィンドウ単位）に持つ。
+const windows = new Set();
+let nextWindowId = 1;
+let nextTabId = 1;
+
+function ctxFromSender(sender) {
+  for (const ctx of windows) {
+    if (ctx.win && !ctx.win.isDestroyed() && ctx.win.webContents === sender) return ctx;
+  }
+  return null;
+}
+
+function ctxFromWebContents(wc) {
+  for (const ctx of windows) {
+    for (const tab of ctx.tabs.values()) {
+      if (tab.view && tab.view.webContents === wc) return ctx;
+    }
+    if (ctx.win && !ctx.win.isDestroyed() && ctx.win.webContents === wc) return ctx;
+  }
+  return null;
+}
+
+function startPageUrl() {
+  // シークレット表示と検索エンジンは、ページ側が実状態から取る
+  // （クエリ文字列頼みだと直接遷移で表示がずれるため）
+  return START_PAGE_BASE;
+}
+
+function isStartPage(url) {
+  return typeof url === 'string' && url.startsWith(START_PAGE_BASE);
+}
+
+// ブックマーク・履歴・セッション復元など「保存されたURL」を開いてよいか。
+// 保存データが壊れたり書き換えられたりしても、変なスキームは開かない。
+function isOpenableUrl(url) {
+  return typeof url === 'string'
+    && (/^(https?|about|file):/i.test(url) || /^tamago:\/\/[a-z][a-z0-9-]*([/?#]\S*)?$/i.test(url));
+}
+
+// ---------- favicon ----------
+// page-favicon-updated はURLの配列しか渡さない（サイズ情報なし）。
+// 以前は先頭だけ使っていたため、16pxのicoが先頭にあるサイトでは
+// 大きいPNG/SVGがあっても使えず、逆に先頭が壊れていると地球儀に戻っていた。
+// ここでは候補を全部保持し、URLから推測したサイズで並べ替えて、
+// renderer側で読み込み失敗時に次候補へ落とせるようにする。
+// 外部のfaviconサービスには送らない。サイト自身のfaviconだけを使う。
+
+const FAVICON_MAX_CANDIDATES = 12;
+const FAVICON_DATA_URL_MAX = 512 * 1024; // 巨大なdata URLでセッションを膨らませない
+
+function originOf(url) {
+  try {
+    const parsed = new URL(url);
+    return /^https?:$/i.test(parsed.protocol) ? parsed.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+// 相対URL・プロトコル相対URLをページURL基準で解決し、
+// http/https と画像のdata URLだけを候補にする。
+// blob: はUI側のセッションから読めないので候補にしない。
+function normalizeFaviconUrl(raw, pageUrl) {
+  if (typeof raw !== 'string') return '';
+  const text = raw.trim();
+  if (!text) return '';
+  if (/^data:image\//i.test(text)) {
+    return text.length <= FAVICON_DATA_URL_MAX ? text : '';
+  }
+  // 内部ページの卵faviconだけ許可（外部サイトが tamago:// を名乗っても
+  // 配信されるのは卵SVGだけなので安全）
+  if (text === EGG_FAVICON) return text;
+  try {
+    const base = /^https?:/i.test(pageUrl || '') ? pageUrl : undefined;
+    const parsed = new URL(text, base);
+    if (!/^https?:$/i.test(parsed.protocol)) return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+// URLからfaviconの実サイズを推測する。分からなければ形式ごとの目安。
+// 表示は16px（Retinaで32px相当）なので、32px以上あれば十分で、
+// それより大きいものは縮小表示で綺麗になる。192pxで頭打ちにする。
+function faviconScore(url) {
+  if (/^data:image\/svg/i.test(url)) return 10000;
+  let pathname = '';
+  let search = '';
+  try {
+    const parsed = new URL(url);
+    pathname = decodeURIComponent(parsed.pathname).toLowerCase();
+    search = parsed.search.toLowerCase();
+  } catch {
+    pathname = url.toLowerCase();
+  }
+  if (/\.svg($|[?#])/.test(pathname) || pathname.includes('safari-pinned-tab')) return 10000;
+
+  let size = 0;
+  const pair = pathname.match(/(\d{1,4})x(\d{1,4})/);
+  if (pair) size = Math.max(Number(pair[1]), Number(pair[2]));
+  if (!size) {
+    const query = search.match(/[?&](?:sz|size|w|width|h|height)=(\d{1,4})\b/);
+    if (query) size = Number(query[1]);
+  }
+  if (!size) {
+    // favicon-32.png / icon_192.png / 180x180 等の単独数字。
+    // 年号やIDを拾わないよう、よくあるアイコンサイズだけ認める。
+    const known = [16, 24, 32, 48, 57, 60, 64, 72, 76, 96, 114, 120, 128, 144, 150, 152, 180, 192, 256, 512];
+    const numbers = pathname.match(/\d{2,4}/g) || [];
+    for (const n of numbers) {
+      if (known.includes(Number(n))) size = Math.max(size, Number(n));
+    }
+  }
+  if (!size && pathname.includes('apple-touch-icon')) size = 180;
+  if (!size && pathname.includes('android-chrome')) size = 192;
+  if (!size && pathname.includes('mstile')) size = 150;
+  if (size) return Math.min(size, 192);
+
+  // サイズ不明。icoは複数サイズ入りが多くブラウザが選んでくれるので中位、
+  // png/webpは大きめのことが多い、gifは小さいことが多い。
+  if (/\.ico($|[?#])/.test(pathname)) return 64;
+  if (/\.(png|webp|avif|jpe?g)($|[?#])/.test(pathname)) return 48;
+  if (/\.gif($|[?#])/.test(pathname)) return 16;
+  return 32;
+}
+
+function fallbackFaviconUrl(pageUrl) {
+  const origin = originOf(pageUrl);
+  return origin ? `${origin}/favicon.ico` : '';
+}
+
+// 候補を正規化・重複除去・スコア順に並べ、最後に /favicon.ico を足す。
+function buildFaviconCandidates(favicons, pageUrl) {
+  const seen = new Set();
+  const candidates = [];
+  for (const raw of Array.isArray(favicons) ? favicons : []) {
+    const url = normalizeFaviconUrl(raw, pageUrl);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    candidates.push(url);
+  }
+  candidates.sort((a, b) => faviconScore(b) - faviconScore(a));
+  const fallback = fallbackFaviconUrl(pageUrl);
+  if (fallback && !seen.has(fallback)) candidates.push(fallback);
+  return candidates.slice(0, FAVICON_MAX_CANDIDATES);
+}
+
+function setTabFavicons(tab, candidates) {
+  tab.favicons = Array.isArray(candidates) ? candidates.slice(0, FAVICON_MAX_CANDIDATES) : [];
+  tab.favicon = tab.favicons[0] || '';
+}
+
+// アドレスバー入力をURLに寄せる。ドメインらしいものはURL、それ以外は検索。
+// www.example.com / example.co.jp のような複数ラベルもドメインとして扱う。
+function normalizeInput(input) {
+  const text = String(input || '').trim();
+  if (!text) return null; // 空入力はスタートページ（呼び出し側で解決）
+  if (/^tamago:/i.test(text)) {
+    // tamago:settings / tamago:/settings / tamago:///settings も
+    // tamago://settings に寄せる
+    return `tamago://${text.replace(/^tamago:\/+/i, '').replace(/^tamago:/i, '')}`;
+  }
+  if (/^(https?|about|file|data):/i.test(text)) return text;
+  // Windowsのパスを直接入れた場合
+  if (/^[a-zA-Z]:[\\/]/.test(text)) return pathToFileURL(text).href;
+  // mailto: / ftp: 等の外部スキームはそのまま返し、呼び出し側で
+  // 外部アプリ確認に回す（https://mailto:… のような壊れたURLにしない）。
+  // ホスト:ポート形式（example.com:8080）はここでは拾わない。
+  if (/^[a-z][a-z0-9+-]*:/i.test(text) && !/^[^\s/:]+:\d+([/?#]|$)/.test(text)) {
+    return text;
+  }
+  if (!/\s/.test(text)) {
+    const hostPart = text.split(/[/?#]/)[0];
+    const rest = text.slice(hostPart.length);
+    // ブラケットなしIPv6（::1 等）
+    if (/^[0-9a-f]*::[0-9a-f:]*$/i.test(hostPart) && hostPart.includes(':')) {
+      return `http://[${hostPart}]${rest}`;
+    }
+    let host = hostPart;
+    let port = '';
+    const portMatch = hostPart.match(/^(\[[0-9a-f:]+\]|[^:]+):(\d+)$/i);
+    if (portMatch) {
+      host = portMatch[1];
+      port = portMatch[2];
+      const portNumber = Number(port);
+      if (portNumber < 1 || portNumber > 65535) {
+        return searchUrl(text);
+      }
+    } else if (hostPart.includes(':') && !/^\[[0-9a-f:]+\]$/i.test(hostPart)) {
+      return searchUrl(text); // example.com:abc 等は検索へ
+    }
+    const bareHost = host.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    const isLocal = /^(localhost|[^.]+\.localhost|[^.]+\.local)$/i.test(bareHost);
+    const ipv4 = bareHost.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+      if (ipv4.slice(1).every((octet) => Number(octet) <= 255)) {
+        return `http://${text}`;
+      }
+      return searchUrl(text); // 999.999.999.999 等は検索へ
+    }
+    if (/^\[[0-9a-f:]+\]$/i.test(host) || isLocal) {
+      return `http://${text}`;
+    }
+    // ドメイン判定: ラベルが2つ以上、各ラベルは英数字・ハイフン・
+    // アンダースコア・Unicode文字、末尾ラベルは数字だけにしない
+    // （3.14 のような数値は検索へ）。末尾ドットも許す。
+    const labels = bareHost.split('.');
+    const labelOk = (label) => /^[\p{L}\p{N}_](?:[\p{L}\p{N}_-]*[\p{L}\p{N}_])?$/u.test(label);
+    if (labels.length >= 2 && labels.every(labelOk)) {
+      const tld = labels[labels.length - 1];
+      if (/^(?:[a-z]{2,}|xn--[a-z0-9-]+)$/i.test(tld)
+        || (/^\p{L}{2,}$/u.test(tld) && !/^[a-z]+$/i.test(tld))) {
+        return `https://${text}`;
+      }
+    }
+    // 単一ラベルのホスト:ポート（my_host:8080 等）はLAN内としてhttpで開く
+    if (port && labelOk(bareHost)) {
+      return `http://${text}`;
+    }
+  }
+  return searchUrl(text);
+}
+
+function searchUrl(text) {
+  const engine = Object.hasOwn(SEARCH_ENGINES, settings.searchEngine)
+    ? SEARCH_ENGINES[settings.searchEngine]
+    : SEARCH_ENGINES.duckduckgo;
+  return engine.url + encodeURIComponent(text);
+}
+
+function resolveInput(ctx, input) {
+  return normalizeInput(input) || startPageUrl(ctx);
+}
+
+function canGoBack(wc) {
+  if (!wc) return false;
+  if (wc.navigationHistory && wc.navigationHistory.canGoBack) return wc.navigationHistory.canGoBack();
+  return wc.canGoBack ? wc.canGoBack() : false;
+}
+
+function canGoForward(wc) {
+  if (!wc) return false;
+  if (wc.navigationHistory && wc.navigationHistory.canGoForward) return wc.navigationHistory.canGoForward();
+  return wc.canGoForward ? wc.canGoForward() : false;
+}
+
+function goBack(wc) {
+  if (!wc) return;
+  if (wc.navigationHistory && wc.navigationHistory.goBack) wc.navigationHistory.goBack();
+  else if (wc.goBack) wc.goBack();
+}
+
+function goForward(wc) {
+  if (!wc) return;
+  if (wc.navigationHistory && wc.navigationHistory.goForward) wc.navigationHistory.goForward();
+  else if (wc.goForward) wc.goForward();
+}
+
+// ---------- 状態送信 ----------
+function sendState(ctx) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  const list = [...ctx.tabs.values()].map((tab) => ({
+    id: tab.id,
+    title: tab.title || '新しいタブ',
+    // エラー画面では元のURLを表示する。内部ページは tamago://… のまま
+    url: tab.errorUrl || (isStartPage(tab.url) ? 'tamago://newtab' : tab.url),
+    favicon: tab.favicon || '',
+    favicons: tab.favicons || [],
+    loading: tab.loading,
+    sleeping: Boolean(tab.sleeping),
+    active: tab.id === ctx.activeTabId,
+  }));
+  const active = ctx.tabs.get(ctx.activeTabId);
+  const wc = active && active.view ? active.view.webContents : null;
+  ctx.win.webContents.send('tabs:state', {
+    tabs: list,
+    activeId: ctx.activeTabId,
+    canGoBack: canGoBack(wc),
+    canGoForward: canGoForward(wc),
+    loading: active ? active.loading : false,
+  });
+}
+
+
+// ---------- パスキー（WebAuthn） ----------
+// httpsオリジンでRP IDが一致すれば、Chromium内蔵のWebAuthnが
+// OSの認証（Windows Hello等）を呼ぶ。tamago側でやることは、
+// 権限ハンドラで publickey-credentials-get/create を塞がないことと、
+// macOSで app.configureWebAuthn があれば呼ぶこと。
+// Linux/WSL2にはネイティブ経路が無いので、そこでは利用できない。
+let webAuthnConfigured = false;
+let webAuthnConfigureError = '';
+
+function electronMajorVersion() {
+  const major = parseInt(String(process.versions.electron || '').split('.')[0], 10);
+  return Number.isFinite(major) ? major : 0;
+}
+
+function isWsl() {
+  if (process.platform !== 'linux') return false;
+  if (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) return true;
+  try {
+    return /microsoft/i.test(fs.readFileSync('/proc/version', 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+// macOSのTouch ID / プラットフォームパスキー有効化。
+// Electron 42以降に app.configureWebAuthn がある（platformPasskeysは
+// さらに新しい版）。Touch IDにはコード署名のentitlementと一致する
+// keychainAccessGroup が必要なため、環境変数で渡されたときだけ使う。
+// 無い場合は platformPasskeys だけ試す（こちらも署名・Associated Domains
+// 等の条件が揃わないと実際には使えない）。失敗しても起動は止めない。
+function configureWebAuthnIfAvailable() {
+  if (process.platform !== 'darwin') return;
+  if (typeof app.configureWebAuthn !== 'function') return;
+  const group = process.env.TAMAGO_WEBAUTHN_KEYCHAIN_ACCESS_GROUP || '';
+  try {
+    if (group) {
+      app.configureWebAuthn({
+        touchID: { keychainAccessGroup: group, promptReason: 'sign in to $1' },
+      });
+      webAuthnConfigured = true;
+    } else if (electronMajorVersion() >= 45) {
+      app.configureWebAuthn({ platformPasskeys: true });
+      webAuthnConfigured = true;
+    }
+  } catch (error) {
+    webAuthnConfigureError = String(error && error.message ? error.message : error);
+  }
+}
+
+function passkeyStatus() {
+  const testUrl = 'https://webauthn.io/';
+  if (process.platform === 'win32') {
+    return {
+      platform: 'Windows',
+      status: '利用できる見込みです',
+      detail: 'httpsのサイトで、Windows Helloによるパスキーの作成・サインインが使えます。'
+        + 'サイト側がパスキーに対応していることと、Windows Helloの設定が必要です。',
+      testUrl,
+    };
+  }
+  if (process.platform === 'darwin') {
+    if (webAuthnConfigured) {
+      return {
+        platform: 'macOS',
+        status: '設定済みです（条件付き）',
+        detail: 'app.configureWebAuthn を呼びました。実際に使えるかは、コード署名と'
+          + 'entitlement（keychain-access-groups / Associated Domains）が揃っているかによります。',
+        testUrl,
+      };
+    }
+    return {
+      platform: 'macOS',
+      status: 'このビルドでは未設定です',
+      detail: 'macOSのTouch IDパスキーにはElectron 42以降と app.configureWebAuthn、'
+        + 'さらにコード署名のentitlementが必要です。'
+        + (webAuthnConfigureError ? `設定時にエラーになりました: ${webAuthnConfigureError}` : ''),
+      testUrl,
+    };
+  }
+  if (process.platform === 'linux') {
+    return {
+      platform: isWsl() ? 'Linux（WSL2）' : 'Linux',
+      status: 'この環境では利用できません',
+      detail: 'Linux/WSL2にはパスキーのネイティブ経路がありません。'
+        + 'Windows側でtamagoを実行すると、Windows Helloでパスキーが使えます。',
+      testUrl,
+    };
+  }
+  return {
+    platform: process.platform,
+    status: '対応状況は不明です',
+    detail: 'このプラットフォームでのパスキー対応は確認できていません。',
+    testUrl,
+  };
+}
+
+// host を渡すと内部ページ向けに、そのページに必要なデータだけに絞る。
+// UI（renderer）向けは host なしで全部渡す。
+// typing / newtab / error / 未知ホストに履歴やブックマークを渡さない。
+function dataStateFor(ctx, host = null) {
+  const full = {
+    settings,
+    bookmarks,
+    // シークレットでは履歴を渡さない（そもそも記録もしない）
+    history: ctx.incognito ? [] : history,
+    downloads: ctx.incognito ? ctx.downloads : downloads,
+    windowId: ctx.id,
+    incognito: ctx.incognito,
+    typingBest: ctx.incognito ? null : typingBest,
+    passkey: passkeyStatus(),
+    versions: {
+      tamago: app.getVersion(),
+      electron: process.versions.electron || '',
+      chrome: process.versions.chrome || '',
+      node: process.versions.node || '',
+    },
+  };
+  if (!host) return full;
+  const base = {
+    windowId: ctx.id,
+    incognito: ctx.incognito,
+    // テーマ反映と検索エンジンだけは全内部ページで使う
+    settings: { bgColor: settings.bgColor, searchEngine: settings.searchEngine },
+    bookmarks: [],
+    history: [],
+    downloads: [],
+    typingBest: null,
+  };
+  if (host === 'settings') return { ...base, settings };
+  if (host === 'history') return { ...base, history: full.history };
+  if (host === 'bookmarks') return { ...base, bookmarks };
+  if (host === 'downloads') return { ...base, downloads: full.downloads };
+  if (host === 'about' || host === 'version') {
+    return { ...base, passkey: full.passkey, versions: full.versions };
+  }
+  if (host === 'typing') return { ...base, typingBest: full.typingBest };
+  return base;
+}
+
+function sendDataStateTo(ctx) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  ctx.win.webContents.send('data:state', dataStateFor(ctx));
+  // 開いている内部ページ（tamago://…）には、そのページに必要な分だけ流す
+  for (const tab of ctx.tabs.values()) {
+    if (tab.view && isTamagoUrl(tab.url)) {
+      tab.view.webContents.send('internal:data', dataStateFor(ctx, tamagoHost(tab.url)));
+    }
+  }
+}
+
+let dataSendTimer = null;
+function sendDataState(immediate = false) {
+  const send = () => {
+    dataSendTimer = null;
+    for (const ctx of windows) sendDataStateTo(ctx);
+  };
+  if (immediate) {
+    if (dataSendTimer) clearTimeout(dataSendTimer);
+    send();
+  } else if (!dataSendTimer) {
+    dataSendTimer = setTimeout(send, 200);
+  }
+}
+
+// ---------- セッション（タブ復元） ----------
+// 保存するのは最初の通常ウィンドウだけ。シークレットと追加ウィンドウは
+// 復元対象にしない（追加ウィンドウがセッションを上書きしないため）。
+function saveSession(ctx) {
+  if (ctx.incognito || !ctx.isPrimary) return;
+  if (ctx.sessionSaveTimer) return;
+  ctx.sessionSaveTimer = setTimeout(() => {
+    ctx.sessionSaveTimer = null;
+    writeSession(ctx);
+  }, 500);
+}
+
+function writeSession(ctx) {
+  if (ctx.incognito || !ctx.isPrimary) return;
+  const list = [...ctx.tabs.values()];
+  writeJson('session.json', {
+    tabs: list.map((tab) => {
+      const rawUrl = tab.errorUrl || tab.pendingUrl || tab.url || '';
+      return {
+        // エラー画面は元のURLで復元する。内部ページと file: はそのまま保存。
+        // data: はサイズが読めないので復元対象にせず、スタートページにする。
+        url: isStartPage(rawUrl) || /^data:/i.test(rawUrl) ? '' : rawUrl,
+        title: tab.title || '',
+        // data URLはセッションを膨らませるので保存しない（復元時に取り直す）
+        favicon: tab.favicon && !tab.favicon.startsWith('data:') ? tab.favicon : '',
+        favicons: (tab.favicons || []).filter((u) => !u.startsWith('data:')),
+      };
+    }),
+    activeIndex: Math.max(0, list.findIndex((tab) => tab.id === ctx.activeTabId)),
+  });
+}
+
+// ---------- レイアウト ----------
+function layout(ctx) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  const [width, height] = ctx.win.getContentSize();
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (!active || !active.view) return;
+  if (width <= 0 || height <= 0) {
+    // 起動直後などにサイズが取れないと bounds が0になって真っ白になる。
+    // 少し待って一度だけ計算し直す。
+    if (!ctx.layoutRetryTimer) {
+      ctx.layoutRetryTimer = setTimeout(() => {
+        ctx.layoutRetryTimer = null;
+        layout(ctx);
+      }, 100);
+    }
+    return;
+  }
+  let x = OUTER_MARGIN
+    + (ctx.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : settings.sidebarWidth)
+    + PANEL_GAP;
+  if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
+  x += CONTENT_INSET_X;
+  const y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT + CONTENT_INSET_TOP;
+  active.view.setBounds({
+    x,
+    y,
+    width: Math.max(0, width - x - OUTER_MARGIN - CONTENT_INSET_X),
+    height: Math.max(0, height - y - OUTER_MARGIN - CONTENT_INSET_X),
+  });
+}
+
+function stopFind(ctx, tab) {
+  if (tab && tab.view) tab.view.webContents.stopFindInPage('clearSelection');
+  if (ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('find:result', { active: 0, total: 0 });
+  }
+}
+
+// ---------- 履歴 ----------
+function stripHash(url) {
+  const index = url.indexOf('#');
+  return index >= 0 ? url.slice(0, index) : url;
+}
+
+// 履歴に残す内部ページ（newtab・error・typing は残さない）
+const HISTORY_INTERNAL_HOSTS = new Set(['settings', 'history', 'bookmarks', 'downloads', 'about', 'version']);
+
+function recordHistory(ctx, tab) {
+  if (ctx.incognito) return; // シークレットでは履歴を残さない
+  const url = tab.url;
+  const recordable = /^https?:/i.test(url || '')
+    || (isTamagoUrl(url) && HISTORY_INTERNAL_HOSTS.has(tamagoHost(url)));
+  if (!recordable) return;
+  // ハッシュだけの変化（ページ内アンカー）で履歴を増やさない
+  if (tab.lastHistoryUrl && stripHash(tab.lastHistoryUrl) === stripHash(url)) {
+    tab.lastHistoryUrl = url;
+    return;
+  }
+  tab.lastHistoryUrl = url;
+  const now = Date.now();
+  const latest = history[0];
+  if (latest && latest.url === url) {
+    latest.visitedAt = now;
+    if (tab.title) latest.title = tab.title;
+  } else {
+    history.unshift({ id: nextDataId++, title: tab.title || url, url, visitedAt: now });
+    history = history.slice(0, 500);
+  }
+  saveHistory();
+  sendDataState();
+}
+
+function updateHistoryTitle(ctx, tab) {
+  if (ctx.incognito) return;
+  const recordable = /^https?:/i.test(tab.url || '')
+    || (isTamagoUrl(tab.url) && HISTORY_INTERNAL_HOSTS.has(tamagoHost(tab.url)));
+  if (!recordable || !tab.title) return;
+  // 直近の該当エントリを更新する（古い同URLの履歴を書き換えない）
+  const entry = history.find((h) => h.url === tab.url);
+  if (entry && entry.title !== tab.title) {
+    entry.title = tab.title;
+    saveHistory();
+    sendDataState();
+  }
+}
+
+// ---------- 外部スキーム ----------
+// mailto: や steam: 等は、確認してからOS側のアプリに任せる。
+async function confirmOpenExternal(ctx, url) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  // 確認ダイアログの連打で操作不能にならないよう、同時表示は1件まで。
+  // 同期ダイアログだとmainプロセス全体が止まるため非同期にする。
+  if (ctx.externalDialogOpen) return;
+  ctx.externalDialogOpen = true;
+  try {
+    const result = await dialog.showMessageBox(ctx.win, {
+      type: 'question',
+      buttons: ['開く', 'キャンセル'],
+      defaultId: 1,
+      cancelId: 1,
+      message: '外部アプリで開きますか？',
+      detail: url,
+    });
+    if (result.response === 0) shell.openExternal(url).catch(() => {});
+  } finally {
+    ctx.externalDialogOpen = false;
+  }
+}
+
+function isInternalUrl(url) {
+  return /^(https?|about):/i.test(url) || isTamagoUrl(url);
+}
+
+// ---------- タブ ----------
+// loadURL は失敗時に reject する。握り潰さず診断ログに残す
+// （再読み込み等の自己回復は did-fail-load 側で行う）。
+function safeLoad(ctx, tab, url) {
+  if (!tab || !tab.view || !url) return;
+  tab.loading = true;
+  // 遷移世代。遅れて来た失敗イベントや自動再試行が、
+  // ユーザーが移動した後の画面を巻き戻さないために使う。
+  tab.navGeneration = (tab.navGeneration || 0) + 1;
+  const result = tab.view.webContents.loadURL(url);
+  if (result && typeof result.catch === 'function') {
+    result.catch((error) => {
+      diag('load-url-rejected', {
+        url: diagUrl(url),
+        error: String(error && error.message ? error.message : error).slice(0, 200),
+      });
+    });
+  }
+}
+
+function ensureView(ctx, tab, { loadPending = true } = {}) {
+  if (tab.view) return tab.view;
+  const view = new WebContentsView({
+    webPreferences: {
+      // tamago:// の内部ページでだけAPIを公開するpreload
+      // （外部サイトでは何も公開しない。preload-internal.js 参照）
+      preload: path.join(__dirname, 'preload-internal.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      // シークレットはメモリ上だけのパーティション（persist: を付けない）。
+      // Cookie・キャッシュ・localStorage が通常側と分離され、閉じたら消える。
+      ...(ctx.partition ? { partition: ctx.partition } : {}),
+      defaultFontSize: settings.fontSize,
+    },
+  });
+  tab.view = view;
+  tab.sleeping = false;
+  tab.zoomApplied = false;
+  const wc = view.webContents;
+  // 休止・クローズでViewを作り直したあと、古いViewのイベントで
+  // 状態を上書きしないためのガード
+  const alive = () => tab.view === view && ctx.tabs.has(tab.id);
+
+  wc.setWindowOpenHandler(({ url: targetUrl }) => {
+    // 外部サイトから tamago:// 内部ページを開かせない
+    if (isTamagoUrl(targetUrl) && /^https?:/i.test(wc.getURL())) {
+      return { action: 'deny' };
+    }
+    if (isInternalUrl(targetUrl)) {
+      // window.open の連打でタブが無制限に増えないよう上限を付ける
+      const now = Date.now();
+      ctx.popupTimes = (ctx.popupTimes || []).filter((t) => now - t < 10000);
+      if (ctx.popupTimes.length >= 10) {
+        diag('popup-rate-limited', { url: diagUrl(targetUrl) });
+        return { action: 'deny' };
+      }
+      ctx.popupTimes.push(now);
+      createTab(ctx, targetUrl);
+    } else if (!/^(javascript|data|file):/i.test(targetUrl)) {
+      confirmOpenExternal(ctx, targetUrl);
+    }
+    return { action: 'deny' };
+  });
+
+  wc.on('will-navigate', (event, targetUrl) => {
+    // 外部サイトから tamago:// へ遷移させない
+    // （アドレスバー入力や内部ページ内のリンクは通る）
+    if (isTamagoUrl(targetUrl) && /^https?:/i.test(wc.getURL())) {
+      event.preventDefault();
+      return;
+    }
+    if (isInternalUrl(targetUrl)) return;
+    event.preventDefault();
+    if (!/^(javascript|data|file):/i.test(targetUrl)) confirmOpenExternal(ctx, targetUrl);
+  });
+  // リダイレクトで外部スキームへ飛ばされる経路も塞ぐ（確認は出さない）
+  wc.on('will-redirect', (event, targetUrl) => {
+    // 外部サイトの302で tamago:// 内部ページへ飛ばされないようにする
+    if (isTamagoUrl(targetUrl) && /^https?:/i.test(wc.getURL())) {
+      event.preventDefault();
+      return;
+    }
+    if (!isInternalUrl(targetUrl)) event.preventDefault();
+  });
+  // will-navigate はメインフレームだけなので、外部サイトが iframe で
+  // tamago://settings 等を埋め込む経路はここで塞ぐ
+  // （設定・履歴が外部ページ内に表示される／クリックジャック防止）。
+  wc.on('will-frame-navigate', (event) => {
+    if (!event.isMainFrame && isTamagoUrl(event.url)) event.preventDefault();
+  });
+
+  wc.on('page-title-updated', (_event, title) => {
+    if (!alive()) return;
+    tab.title = title;
+    updateHistoryTitle(ctx, tab);
+    sendState(ctx);
+    saveSession(ctx);
+  });
+  wc.on('page-favicon-updated', (_event, favicons) => {
+    if (!alive()) return;
+    // 候補が空でも /favicon.ico フォールバックは残す
+    setTabFavicons(tab, buildFaviconCandidates(favicons, wc.getURL() || tab.url));
+    sendState(ctx);
+    saveSession(ctx);
+  });
+  const onNavigate = (_event, targetUrl) => {
+    if (!alive()) return;
+    // 別オリジンへ移ったら前のサイトのfaviconを持ち越さない。
+    // 新しい候補が来るまでは /favicon.ico を仮候補にしておく。
+    if (originOf(targetUrl) !== originOf(tab.url)) {
+      const fallback = fallbackFaviconUrl(targetUrl);
+      setTabFavicons(tab, fallback ? [fallback] : []);
+    }
+    tab.url = targetUrl;
+    tab.pendingUrl = '';
+    // エラー画面以外へ移ったら、表示用の元URLは捨てる
+    if (tamagoHost(targetUrl) !== 'error') tab.errorUrl = '';
+    if (isStartPage(targetUrl)) {
+      tab.title = '新しいタブ';
+      setTabFavicons(tab, [EGG_FAVICON]);
+    } else if (isTamagoUrl(targetUrl)) {
+      setTabFavicons(tab, [EGG_FAVICON]);
+    }
+    recordHistory(ctx, tab);
+    // 遷移したらページ内検索の件数表示は無効になる
+    if (tab.id === ctx.activeTabId && ctx.win && !ctx.win.isDestroyed()) {
+      ctx.win.webContents.send('find:result', { active: 0, total: 0 });
+    }
+    sendState(ctx);
+    saveSession(ctx);
+  };
+  wc.on('did-navigate', onNavigate);
+  wc.on('did-navigate-in-page', onNavigate);
+  wc.on('did-start-loading', () => {
+    if (!alive()) return;
+    tab.loading = true;
+    sendState(ctx);
+  });
+  wc.on('did-stop-loading', () => {
+    if (!alive()) return;
+    tab.loading = false;
+    tab.url = wc.getURL();
+    // linkタグが無くてイベントが来なかったサイト向けのフォールバック
+    if (!tab.favicons || tab.favicons.length === 0) {
+      const fallback = fallbackFaviconUrl(tab.url);
+      if (fallback) setTabFavicons(tab, [fallback]);
+    }
+    sendState(ctx);
+    saveSession(ctx);
+  });
+  wc.on('did-finish-load', () => {
+    if (!alive()) return;
+    tab.internalRetryCount = 0;
+    tab.crashCount = 0; // 正常に読み込めたらクラッシュ回数は数え直す
+  });
+  wc.on('did-fail-load', (_event, errorCode, _desc, validatedURL, isMainFrame) => {
+    if (!alive()) return;
+    if (!isMainFrame || errorCode === -3) return; // -3 は中止（リダイレクト等）
+    tab.loading = false;
+    const failedUrl = validatedURL || tab.url;
+    diag('did-fail-load', { url: diagUrl(failedUrl), errorCode });
+    if (isTamagoUrl(failedUrl)) {
+      // 内部ページの読み込み失敗は、そのままだと真っ白で固まる。
+      // 一度だけ自動で読み直し、それでもだめならエラー画面へ寄せる
+      // （エラー画面自体が失敗した場合はログだけ残して止める）。
+      if ((tab.internalRetryCount || 0) < 1) {
+        tab.internalRetryCount = (tab.internalRetryCount || 0) + 1;
+        const generation = tab.navGeneration || 0;
+        setTimeout(() => {
+          // 待っている間に別のページへ移動していたら巻き戻さない
+          if (alive() && tab.view === view && (tab.navGeneration || 0) === generation) {
+            safeLoad(ctx, tab, failedUrl);
+          }
+        }, 300);
+      } else if (tamagoHost(failedUrl) !== 'error') {
+        tab.errorUrl = '';
+        tab.url = `tamago://error?url=${encodeURIComponent('tamago://' + tamagoHost(failedUrl))}&code=${errorCode}`;
+        tab.title = 'ページを開けませんでした';
+        safeLoad(ctx, tab, tab.url);
+      }
+      sendState(ctx);
+      saveSession(ctx);
+      return;
+    }
+    // ネットに繋がらない等で開けなかったら、エラー画面＋
+    // タイピングゲームへの導線を出す（dino枠）。
+    // アドレスバーには元のURLを表示し続ける（tab.errorUrl）。
+    if (/^https?:/i.test(failedUrl) && tamagoHost(tab.url) !== 'error') {
+      tab.errorUrl = failedUrl;
+      tab.url = `tamago://error?url=${encodeURIComponent(failedUrl)}&code=${errorCode}`;
+      tab.title = 'ページを開けませんでした';
+      setTabFavicons(tab, [EGG_FAVICON]);
+      safeLoad(ctx, tab, tab.url);
+    } else {
+      tab.url = failedUrl;
+    }
+    sendState(ctx);
+    saveSession(ctx);
+  });
+  wc.on('found-in-page', (_event, result) => {
+    if (!alive() || tab.id !== ctx.activeTabId || !ctx.win || ctx.win.isDestroyed()) return;
+    ctx.win.webContents.send('find:result', {
+      active: result.activeMatchOrdinal || 0,
+      total: result.matches || 0,
+    });
+  });
+  wc.on('dom-ready', () => {
+    // 既定ズームはViewごとに一度だけ。Ctrl+＋/－で変えた分を遷移で戻さない
+    if (alive() && !tab.zoomApplied) {
+      tab.zoomApplied = true;
+      wc.setZoomFactor(settings.defaultZoom);
+    }
+  });
+  wc.on('render-process-gone', (_event, details) => {
+    if (!alive()) return;
+    // レンダラーが落ちるとViewが真っ白のまま固まる。Viewを作り直して
+    // 同じURLを読み直す。短時間に繰り返し落ちる場合は止める。
+    diag('render-process-gone', {
+      url: diagUrl(tab.url),
+      reason: details && details.reason,
+      exitCode: details && details.exitCode,
+    });
+    tab.loading = false;
+    const now = Date.now();
+    tab.crashCount = now - (tab.lastCrashAt || 0) < 10000 ? (tab.crashCount || 0) + 1 : 1;
+    tab.lastCrashAt = now;
+    if (tab.crashCount > 3) {
+      diag('render-process-gone-giving-up', { url: diagUrl(tab.url), crashCount: tab.crashCount });
+      // 死んだViewを残さず、休止タブとして畳む。開き直せば読み直す。
+      tab.pendingUrl = tab.url || tab.errorUrl || startPageUrl(ctx);
+      tab.sleeping = true;
+      if (ctx.win && !ctx.win.isDestroyed()
+        && ctx.win.contentView.children.includes(view)) {
+        ctx.win.contentView.removeChildView(view);
+      }
+      tab.view = null;
+      try { wc.close(); } catch { /* 落ちたレンダラーの後始末 */ }
+      sendState(ctx);
+      return;
+    }
+    const wasActive = tab.id === ctx.activeTabId;
+    tab.pendingUrl = tab.url || tab.errorUrl || startPageUrl(ctx);
+    if (ctx.win && !ctx.win.isDestroyed()
+      && ctx.win.contentView.children.includes(view)) {
+      ctx.win.contentView.removeChildView(view);
+    }
+    tab.view = null;
+    try { wc.close(); } catch { /* 落ちたレンダラーの後始末 */ }
+    if (wasActive) {
+      activateTab(ctx, tab.id);
+    } else {
+      tab.sleeping = true;
+      sendState(ctx);
+    }
+  });
+  wc.on('unresponsive', () => {
+    if (alive()) diag('unresponsive', { url: diagUrl(tab.url) });
+  });
+  wc.on('responsive', () => {
+    if (alive()) diag('responsive', { url: diagUrl(tab.url) });
+  });
+
+  attachShortcuts(ctx, wc);
+
+  if (!loadPending) {
+    // 遷移先が決まっている経路では旧URLを読み込まない（二重読み込み防止）
+    tab.pendingUrl = '';
+  } else if (tab.pendingUrl) {
+    const url = tab.pendingUrl;
+    tab.pendingUrl = '';
+    tab.url = url;
+    safeLoad(ctx, tab, url);
+  } else if (tab.url && tab.url !== 'about:blank') {
+    // Viewが無いのに読み込むURLが pending に入っていない経路があると
+    // about:blank のまま真っ白になる。タブのURLを読み直す。
+    diag('ensure-view-no-pending-url', { url: diagUrl(tab.url) });
+    safeLoad(ctx, tab, tab.url);
+  }
+  return view;
+}
+
+// アクティブタブのViewを必ず画面に付け、最前面に持ってくる。
+// 以前は「Viewが新規作成されたとき／別タブから切り替えたとき」だけ
+// addChildView していたため、復元時に先読みされたアクティブタブ
+// （Viewはあるが未アタッチ、前のタブも無い）や、同じタブの再アクティブ化で
+// Viewが付かないまま真っ白になる経路があった。
+function attachActiveView(ctx) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (!active) return;
+  ensureView(ctx, active);
+  const children = ctx.win.contentView.children;
+  for (const tab of ctx.tabs.values()) {
+    if (tab.id !== active.id && tab.view && children.includes(tab.view)) {
+      ctx.win.contentView.removeChildView(tab.view);
+    }
+  }
+  if (!children.includes(active.view)) {
+    ctx.win.contentView.addChildView(active.view);
+  } else if (children[children.length - 1] !== active.view) {
+    // UI（renderer）より後ろに回っていたら最前面へ
+    ctx.win.contentView.removeChildView(active.view);
+    ctx.win.contentView.addChildView(active.view);
+  }
+  layout(ctx);
+}
+
+function activateTab(ctx, id) {
+  const tab = ctx.tabs.get(id);
+  if (!tab || !ctx.win) return;
+  const prev = ctx.tabs.get(ctx.activeTabId);
+  if (prev && prev.id !== id) {
+    stopFind(ctx, prev);
+    prev.lastActiveAt = Date.now();
+  }
+  ctx.activeTabId = id;
+  tab.lastActiveAt = Date.now();
+  attachActiveView(ctx); // 遅延読み込み・休止タブはここで読み込む
+  // 読み込みが始まっておらず about:blank のままなら読み直す
+  const wc = tab.view && tab.view.webContents;
+  if (wc && !tab.loading && !tab.pendingUrl) {
+    const current = wc.getURL();
+    if ((!current || current === 'about:blank') && tab.url && tab.url !== 'about:blank') {
+      diag('activate-blank-view-reload', { url: diagUrl(tab.url) });
+      safeLoad(ctx, tab, tab.url);
+    }
+  }
+  sendState(ctx);
+  saveSession(ctx);
+}
+
+function createTab(ctx, url, { activate = true, lazy = false, title = '', favicon = '', favicons = null } = {}) {
+  const id = nextTabId++;
+  const target = url || startPageUrl(ctx);
+  const tab = {
+    id,
+    view: null,
+    title: title || '新しいタブ',
+    url: target,
+    favicon: '',
+    favicons: [],
+    loading: false,
+    // 遅延読み込み（復元の非アクティブタブ）は休止タブと同じ表示にする
+    sleeping: Boolean(lazy),
+    pendingUrl: target,
+    errorUrl: '',
+    lastActiveAt: Date.now(),
+    lastHistoryUrl: '',
+    internalRetryCount: 0,
+    crashCount: 0,
+    lastCrashAt: 0,
+  };
+  if (isTamagoUrl(target) && !title) {
+    const titles = {
+      settings: '設定', history: '履歴', bookmarks: 'ブックマーク',
+      downloads: 'ダウンロード', about: 'tamagoについて', version: 'tamagoについて',
+      typing: 'タイピングゲーム', newtab: '新しいタブ',
+    };
+    const host = tamagoHost(target);
+    tab.title = Object.hasOwn(titles, host) ? titles[host] : 'tamago';
+  }
+  // 復元・閉じたタブを戻すときは保存済み候補をそのまま使う。
+  // 無ければ /favicon.ico を仮候補にして、読み込み後に本候補で置き換える。
+  const restored = Array.isArray(favicons) && favicons.length > 0
+    ? buildFaviconCandidates(favicons, target)
+    : (favicon ? buildFaviconCandidates([favicon], target) : []);
+  if (isTamagoUrl(target)) {
+    setTabFavicons(tab, [EGG_FAVICON]);
+  } else if (restored.length > 0) {
+    setTabFavicons(tab, restored);
+  } else {
+    const fallback = fallbackFaviconUrl(target);
+    if (fallback) setTabFavicons(tab, [fallback]);
+  }
+  ctx.tabs.set(id, tab);
+
+  if (activate) {
+    activateTab(ctx, id);
+  } else if (lazy) {
+    sendState(ctx);
+  } else {
+    ensureView(ctx, tab);
+    sendState(ctx);
+  }
+  saveSession(ctx);
+  return tab;
+}
+
+function closeTab(ctx, id) {
+  const tab = ctx.tabs.get(id);
+  if (!tab || !ctx.win) return;
+  const ids = [...ctx.tabs.keys()];
+  const index = ids.indexOf(id);
+  const wasActive = id === ctx.activeTabId;
+
+  // Ctrl+Shift+T で戻せるよう覚えておく（シークレットでもメモリ上だけ）
+  const closedUrl = tab.errorUrl || tab.pendingUrl || tab.url;
+  if (closedUrl && !isStartPage(closedUrl)) {
+    ctx.closedTabs.push({ url: closedUrl, title: tab.title, favicons: tab.favicons || [] });
+    ctx.closedTabs = ctx.closedTabs.slice(-20);
+  }
+
+  if (wasActive && tab.view) ctx.win.contentView.removeChildView(tab.view);
+  ctx.tabs.delete(id);
+  if (tab.view) {
+    const view = tab.view;
+    tab.view = null;
+    view.webContents.close();
+  }
+
+  if (ctx.tabs.size === 0) {
+    ctx.activeTabId = null;
+    createTab(ctx, startPageUrl(ctx));
+    return;
+  }
+  if (wasActive) {
+    const remaining = [...ctx.tabs.keys()];
+    const nextId = remaining[Math.min(index, remaining.length - 1)];
+    ctx.activeTabId = null;
+    activateTab(ctx, nextId);
+  } else {
+    sendState(ctx);
+    saveSession(ctx);
+  }
+}
+
+function cycleTab(ctx, delta) {
+  const ids = [...ctx.tabs.keys()];
+  if (ids.length < 2) return;
+  const index = ids.indexOf(ctx.activeTabId);
+  activateTab(ctx, ids[(index + delta + ids.length) % ids.length]);
+}
+
+// アクティブタブを指定URLへ遷移させる。外部スキームは確認してOSへ。
+function navigateActive(ctx, url) {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (!active || !url) return;
+  if (!isInternalUrl(url) && !/^(file|data):/i.test(url)) {
+    confirmOpenExternal(ctx, url);
+    return;
+  }
+  ensureView(ctx, active, { loadPending: false });
+  active.pendingUrl = '';
+  active.errorUrl = '';
+  safeLoad(ctx, active, url);
+}
+
+function openUrl(ctx, url, { newTab = false } = {}) {
+  if (!isOpenableUrl(url)) return;
+  if (newTab || ctx.activeTabId === null) {
+    createTab(ctx, url);
+    return;
+  }
+  navigateActive(ctx, url);
+}
+
+// ---------- タブ休止 ----------
+// 一定時間見ていない非アクティブタブのViewを破棄してメモリを空ける。
+// URLとタイトルだけ残し、開いたときに読み直す（復元の遅延読み込みと同じ形）。
+function sleepTab(ctx, tab) {
+  if (!tab.view || tab.id === ctx.activeTabId) return;
+  if (tab.loading) return;
+  if (tab.view.webContents.isCurrentlyAudible()) return; // 音が鳴っているタブは休ませない
+  tab.pendingUrl = tab.url;
+  tab.sleeping = true;
+  const view = tab.view;
+  tab.view = null;
+  view.webContents.close();
+  sendState(ctx);
+}
+
+function checkTabSleep() {
+  const minutes = settings.tabSleepMinutes;
+  if (!minutes) return;
+  const limit = minutes * 60 * 1000;
+  const now = Date.now();
+  for (const ctx of windows) {
+    for (const tab of ctx.tabs.values()) {
+      if (tab.view && tab.id !== ctx.activeTabId && now - tab.lastActiveAt > limit) {
+        sleepTab(ctx, tab);
+      }
+    }
+  }
+}
+
+// ---------- ショートカット ----------
+function attachShortcuts(ctx, wc) {
+  wc.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const mod = input.control || input.meta;
+    const key = (input.key || '').toLowerCase();
+    const sendUi = (channel, arg) => {
+      if (ctx.win && !ctx.win.isDestroyed()) ctx.win.webContents.send(channel, arg);
+    };
+    const activeTab = () => ctx.tabs.get(ctx.activeTabId);
+
+    if (mod && input.shift && key === 'n') {
+      event.preventDefault();
+      createWindow({ incognito: true });
+    } else if (mod && input.shift && key === 't') {
+      event.preventDefault();
+      const closed = ctx.closedTabs.pop();
+      if (closed) createTab(ctx, closed.url, { title: closed.title, favicons: closed.favicons });
+    } else if (mod && key === 'n') {
+      event.preventDefault();
+      createWindow({});
+    } else if (mod && key === 't') {
+      event.preventDefault();
+      createTab(ctx, startPageUrl(ctx));
+    } else if (mod && key === 'w') {
+      event.preventDefault();
+      if (ctx.activeTabId !== null) closeTab(ctx, ctx.activeTabId);
+    } else if (mod && key === 'l') {
+      event.preventDefault();
+      sendUi('ui:focus-address');
+    } else if (mod && key === 'f') {
+      event.preventDefault();
+      sendUi('ui:focus-find');
+    } else if (mod && key === 'd') {
+      event.preventDefault();
+      // ブックマークできないページ（新しいタブ等）ではパネルも開かない
+      if (toggleCurrentBookmark(ctx)) sendUi('ui:open-panel', 'bookmarks');
+    } else if (mod && key === 'h') {
+      event.preventDefault();
+      sendUi('ui:toggle-panel', 'history');
+    } else if (mod && key === 'j') {
+      event.preventDefault();
+      sendUi('ui:toggle-panel', 'downloads');
+    } else if ((mod && (key === 'r' || key === 'f5'))
+      || (key === 'f5' && !input.shift && !input.alt)) {
+      event.preventDefault();
+      const active = activeTab();
+      if (active) {
+        ensureView(ctx, active);
+        // エラー画面では元のURLを読み直す
+        if (active.errorUrl) safeLoad(ctx, active, active.errorUrl);
+        else active.view.webContents.reload();
+      }
+    } else if (mod && (key === '+' || key === '=' || key === ';')) {
+      event.preventDefault();
+      const active = activeTab();
+      if (active && active.view) {
+        const wc2 = active.view.webContents;
+        wc2.setZoomFactor(Math.min(3, wc2.getZoomFactor() + 0.1));
+      }
+    } else if (mod && key === '-') {
+      event.preventDefault();
+      const active = activeTab();
+      if (active && active.view) {
+        const wc2 = active.view.webContents;
+        wc2.setZoomFactor(Math.max(0.3, wc2.getZoomFactor() - 0.1));
+      }
+    } else if (mod && key === '0') {
+      event.preventDefault();
+      const active = activeTab();
+      if (active && active.view) active.view.webContents.setZoomFactor(settings.defaultZoom);
+    } else if (input.control && key === 'tab') {
+      event.preventDefault();
+      cycleTab(ctx, input.shift ? -1 : 1);
+    } else if (mod && /^[1-9]$/.test(key)) {
+      event.preventDefault();
+      const ids = [...ctx.tabs.keys()];
+      const target = key === '9' ? ids[ids.length - 1] : ids[Number(key) - 1];
+      if (target !== undefined) activateTab(ctx, target);
+    } else if (input.alt && key === 'arrowleft') {
+      event.preventDefault();
+      const active = activeTab();
+      if (active && active.view) goBack(active.view.webContents);
+    } else if (input.alt && key === 'arrowright') {
+      event.preventDefault();
+      const active = activeTab();
+      if (active && active.view) goForward(active.view.webContents);
+    }
+  });
+}
+
+// ---------- ブックマーク ----------
+function toggleCurrentBookmark(ctx) {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (!active) return false;
+  const url = active.errorUrl || active.pendingUrl || active.url;
+  if (!url || isStartPage(url) || tamagoHost(url) === 'error' || !isOpenableUrl(url)) return false;
+  const index = bookmarks.findIndex((b) => b.url === url);
+  if (index >= 0) {
+    bookmarks.splice(index, 1);
+  } else {
+    bookmarks.unshift({ id: nextDataId++, title: active.title || url, url, createdAt: Date.now() });
+  }
+  saveBookmarks();
+  sendDataState(true);
+  return true;
+}
+
+// ---------- ダウンロード ----------
+function downloadDirectory() {
+  const dir = settings.downloadDir && settings.downloadDir.trim()
+    ? settings.downloadDir.trim()
+    : app.getPath('downloads');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  } catch {
+    return app.getPath('downloads');
+  }
+}
+
+// ダウンロード中の保存先。存在チェックだけだと、同名を同時に落としたとき
+// まだファイルが出来ていない間は同じパスが選ばれて上書き競合する。
+const reservedDownloadPaths = new Set();
+
+function sanitizeDownloadFilename(filename) {
+  let name = path.basename(String(filename || 'download'))
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/[. ]+$/, ''); // Windows は末尾のドット・空白を落とす
+  if (!name) name = 'download';
+  const ext = path.extname(name);
+  let base = path.basename(name, ext);
+  // Windows の予約デバイス名は使えない
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base)) base += '_';
+  // 255文字上限に収める（拡張子は残す）
+  if (base.length + ext.length > 200) {
+    base = base.slice(0, Math.max(1, 200 - ext.length));
+  }
+  return base + ext;
+}
+
+function uniqueDownloadPath(filename) {
+  const dir = downloadDirectory();
+  const safeName = sanitizeDownloadFilename(filename);
+  const ext = path.extname(safeName);
+  const base = path.basename(safeName, ext);
+  let candidate = path.join(dir, safeName);
+  let counter = 1;
+  while (fs.existsSync(candidate) || reservedDownloadPaths.has(candidate)) {
+    candidate = path.join(dir, `${base} (${counter})${ext}`);
+    counter += 1;
+  }
+  reservedDownloadPaths.add(candidate);
+  return candidate;
+}
+
+const sessionsWithHandlers = new WeakSet();
+const sessionsWithProtocol = new WeakSet();
+
+// tamago:// の配信。ホワイトリストのファイルだけを返し、
+// それ以外（任意のファイルパス等）は一切読めない。
+// 未知のホストは案内ページ（internal.html）を返し、JSが一覧を出す。
+function setupTamagoProtocol(ses) {
+  if (sessionsWithProtocol.has(ses)) return;
+  sessionsWithProtocol.add(ses);
+  ses.protocol.handle('tamago', async (request) => {
+    let url;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return new Response('bad request', { status: 400 });
+    }
+    const host = url.hostname.toLowerCase();
+    let file = null;
+    let contentType = 'text/html; charset=utf-8';
+    // アセットはページと同じホストの絶対パス（/internal.css 等）で配信する。
+    // 別ホスト（tamago://assets/…）だとページのCSP 'self' に引っかかって
+    // CSS/JSが読み込めず、表示が崩れる。旧URL互換のため assets ホストも残す。
+    if (Object.hasOwn(INTERNAL_ASSETS, url.pathname)) {
+      // アセットは既知の内部ページホスト（と旧 assets ホスト）配下だけ。
+      // 外部サイトが <script src="tamago://…/internal.js"> 等で
+      // 内部アセットを読み込む経路も、参照元が http/https なら塞ぐ。
+      const knownHost = Object.hasOwn(INTERNAL_PAGES, host) || host === 'assets';
+      const referrer = request.referrer || '';
+      if (!knownHost || /^https?:/i.test(referrer)) {
+        return new Response('not found', { status: 404 });
+      }
+      [file, contentType] = INTERNAL_ASSETS[url.pathname];
+    } else if (host === 'assets') {
+      return new Response('not found', { status: 404 });
+    } else {
+      file = Object.hasOwn(INTERNAL_PAGES, host) ? INTERNAL_PAGES[host] : 'internal.html';
+    }
+    try {
+      const body = await fs.promises.readFile(path.join(__dirname, 'pages', file));
+      // 未知の tamago://xxxx も案内ページ（internal.html）を返す。
+      // 404ステータスだとメインフレームでエラー扱いになり、
+      // 案内が出ずに真っ白になることがあるため200で返す。
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'content-type': contentType,
+          'cache-control': 'no-store',
+          // iframe埋め込み禁止はmeta CSPでは指定できないためヘッダで付ける
+          'content-security-policy': "frame-ancestors 'none'",
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    } catch (error) {
+      diag('tamago-protocol-read-failed', {
+        host,
+        file,
+        error: String(error && error.message ? error.message : error).slice(0, 200),
+      });
+      return new Response('tamago: ページを読み込めませんでした。再読み込みしてみてください。', {
+        status: 500,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+  });
+}
+
+function setupSessionHandlers(ses, fixedCtx) {
+  setupTamagoProtocol(ses);
+  if (sessionsWithHandlers.has(ses)) return;
+  sessionsWithHandlers.add(ses);
+
+  // カメラ・マイク・通知などの許可要求は全部断る。ただしパスキー
+  // （WebAuthn）の publickey-credentials-get/create だけは、https
+  // （またはlocalhost）のオリジンに限って許可する。ここを塞ぐと
+  // Windows Hello等のOS認証に進めず、パスキーが壊れる。
+  const webAuthnPermissions = new Set([
+    'publickey-credentials-get',
+    'publickey-credentials-create',
+  ]);
+  const isSecureWebAuthnOrigin = (value) => {
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'https:') return true;
+      return url.protocol === 'http:'
+        && (url.hostname === 'localhost' || url.hostname.endsWith('.localhost')
+          || ['127.0.0.1', '[::1]'].includes(url.hostname));
+    } catch {
+      return false;
+    }
+  };
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const requestingUrl = (details && details.requestingUrl)
+      || (wc && !wc.isDestroyed() ? wc.getURL() : '');
+    callback(webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(requestingUrl));
+  });
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+    const origin = requestingOrigin
+      || (details && details.requestingUrl)
+      || (wc && !wc.isDestroyed() ? wc.getURL() : '');
+    return webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(origin);
+  });
+  if (ses.setDisplayMediaRequestHandler) {
+    ses.setDisplayMediaRequestHandler((_request, callback) => callback({}));
+  }
+
+  ses.on('will-download', (_event, item, webContents) => {
+    // ダウンロード元タブのウィンドウを特定する（通常セッションは共有のため）
+    const ctx = fixedCtx || ctxFromWebContents(webContents);
+    const filename = item.getFilename() || 'download';
+
+    let savePath;
+    if (settings.downloadAskFilename && ctx && ctx.win && !ctx.win.isDestroyed()) {
+      // ファイル名を設定できるようにする設定がオンのときだけダイアログを出す。
+      // ファイル名の編集が主眼で、保存先フォルダの変更も同じダイアログでできる。
+      // キャンセルしたらダウンロードしない。
+      savePath = dialog.showSaveDialogSync(ctx.win, {
+        title: 'ファイル名を設定して保存',
+        defaultPath: uniqueDownloadPath(filename),
+        buttonLabel: '保存',
+      });
+      if (!savePath) {
+        item.cancel();
+        return;
+      }
+      // 拡張子を消してしまったら元の拡張子を補う。
+      // パス区切りや禁止文字はOSの保存ダイアログ側で弾かれるが、
+      // 保存先フォルダの外に出る形になっていないか最後に確認する。
+      const originalExt = path.extname(path.basename(filename));
+      if (originalExt && !path.extname(path.basename(savePath))) {
+        savePath += originalExt;
+      }
+      const dir = path.dirname(savePath);
+      savePath = path.join(dir, sanitizeDownloadFilename(savePath));
+      if (reservedDownloadPaths.has(savePath)) {
+        savePath = uniqueDownloadPath(path.basename(savePath));
+      } else {
+        reservedDownloadPaths.add(savePath);
+      }
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+      } catch {
+        savePath = uniqueDownloadPath(filename);
+      }
+    } else {
+      savePath = uniqueDownloadPath(filename);
+    }
+    item.setSavePath(savePath);
+
+    const entry = {
+      id: nextDataId++,
+      filename: path.basename(savePath),
+      path: savePath,
+      url: (() => {
+        try {
+          const u = new URL(item.getURL());
+          return u.origin + u.pathname;
+        } catch {
+          return '';
+        }
+      })(),
+      total: item.getTotalBytes(),
+      received: 0,
+      state: 'progressing',
+      finished: false,
+      startedAt: Date.now(),
+      // 完了トーストはダウンロードを始めたウィンドウにだけ出す
+      windowId: ctx ? ctx.id : null,
+    };
+    // シークレットのダウンロード記録はメモリ上だけ（ファイル自体は保存される）
+    const list = ctx && ctx.incognito ? ctx.downloads : downloads;
+    list.unshift(entry);
+    downloadItems.set(entry.id, { item, ctx, entry });
+    if (!(ctx && ctx.incognito)) saveDownloads();
+    // Chrome式に、ダウンロードは裏で進める。パネルは自動で開かず、
+    // トップバーのダウンロードアイコンのバッジ／進捗リングで知らせる。
+    sendDataState(true);
+
+    item.on('updated', (_e, state) => {
+      entry.received = item.getReceivedBytes();
+      entry.total = item.getTotalBytes();
+      entry.state = state === 'interrupted' ? 'interrupted' : 'progressing';
+      sendDataState();
+    });
+    item.once('done', (_e, state) => {
+      entry.received = item.getReceivedBytes();
+      entry.total = item.getTotalBytes();
+      entry.state = state;
+      entry.finished = true;
+      reservedDownloadPaths.delete(savePath);
+      downloadItems.delete(entry.id);
+      if (!(ctx && ctx.incognito)) saveDownloads();
+      sendDataState(true);
+    });
+  });
+}
+
+// ---------- 最大化（疑似最大化） ----------
+// frame:false のウィンドウをOSの最大化に任せると、WSLg 等の環境で
+// 位置がずれて右・下にはみ出すことがあるため、作業領域にぴったり
+// setBounds する疑似最大化にする。
+//
+// ただし WSLg では workArea が画面全体を返し、タスクバーまで覆ってしまう。
+// workArea が画面全体（bounds）と一致する＝タスクバー分が引かれていない
+// 場合は、下端に設定の余白（既定48px）を残して最大化する。
+// workArea が正しくタスクバーを除いている環境では余分な余白は作らない。
+function boundsEqual(a, b, tolerance = 0) {
+  return Boolean(a && b)
+    && Math.abs(a.x - b.x) <= tolerance
+    && Math.abs(a.y - b.y) <= tolerance
+    && Math.abs(a.width - b.width) <= tolerance
+    && Math.abs(a.height - b.height) <= tolerance;
+}
+
+// 復元先が画面外（モニタ構成変更後など）にならないよう作業領域に収める
+function clampBoundsToWorkArea(bounds) {
+  if (!bounds) return bounds;
+  const display = screen.getDisplayMatching(bounds);
+  const area = display.workArea;
+  const width = Math.min(bounds.width, area.width);
+  const height = Math.min(bounds.height, area.height);
+  return {
+    x: Math.min(Math.max(bounds.x, area.x), area.x + area.width - width),
+    y: Math.min(Math.max(bounds.y, area.y), area.y + area.height - height),
+    width,
+    height,
+  };
+}
+
+function maximizedBoundsFor(bounds) {
+  const display = bounds
+    ? screen.getDisplayMatching(bounds)
+    : screen.getPrimaryDisplay();
+  const area = { ...display.workArea };
+  if (boundsEqual(area, display.bounds)) {
+    const margin = settings.maximizeBottomMargin;
+    area.height = Math.max(200, area.height - margin);
+  }
+  return area;
+}
+
+function isMaximizedLike(ctx) {
+  return ctx.pseudoMaximized
+    || Boolean(ctx.win && !ctx.win.isDestroyed() && ctx.win.isMaximized());
+}
+
+function sendMaximized(ctx) {
+  if (ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('window:maximized', isMaximizedLike(ctx));
+  }
+}
+
+function enterPseudoMaximize(ctx, fromBounds) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  ctx.restoreBounds = fromBounds || ctx.lastNormalBounds || ctx.win.getBounds();
+  ctx.pseudoMaximized = true;
+  ctx.maximizedBounds = maximizedBoundsFor(ctx.restoreBounds);
+  ctx.win.setBounds(ctx.maximizedBounds);
+  layout(ctx);
+  sendMaximized(ctx);
+}
+
+function exitPseudoMaximize(ctx) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  ctx.pseudoMaximized = false;
+  ctx.maximizedBounds = null;
+  if (ctx.restoreBounds) ctx.win.setBounds(clampBoundsToWorkArea(ctx.restoreBounds));
+  ctx.restoreBounds = null;
+  layout(ctx);
+  sendMaximized(ctx);
+}
+
+function toggleMaximize(ctx) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  if (ctx.pseudoMaximized) {
+    exitPseudoMaximize(ctx);
+  } else if (ctx.win.isMaximized()) {
+    ctx.win.unmaximize();
+  } else {
+    enterPseudoMaximize(ctx, ctx.win.getBounds());
+  }
+}
+
+// OS側の最大化（ダブルクリック、スナップ等）の扱い。
+// 目標の最大化boundsにぴったり収まっていればネイティブ最大化のまま使い、
+// ずれている／タスクバーを覆っている場合だけ疑似最大化に変換する。
+function handleNativeMaximize(ctx) {
+  if (!ctx.win || ctx.win.isDestroyed() || ctx.pseudoMaximized) return;
+  const current = ctx.win.getBounds();
+  const target = maximizedBoundsFor(current);
+  if (boundsEqual(current, target, 4)) {
+    layout(ctx);
+    sendMaximized(ctx);
+    return;
+  }
+  const fromBounds = ctx.lastNormalBounds || current;
+  ctx.suppressUnmaximize = true;
+  ctx.win.unmaximize();
+  setImmediate(() => {
+    ctx.suppressUnmaximize = false;
+    if (!ctx.win || ctx.win.isDestroyed()) return;
+    enterPseudoMaximize(ctx, fromBounds);
+  });
+}
+
+function trackWindowBounds(ctx) {
+  if (!ctx.win || ctx.win.isDestroyed() || ctx.win.isMaximized()) return;
+  const bounds = ctx.win.getBounds();
+  if (ctx.pseudoMaximized) {
+    if (!boundsEqual(bounds, ctx.maximizedBounds, 4)) {
+      // ドラッグ等で動かされたら疑似最大化を解除したものとして扱う
+      ctx.pseudoMaximized = false;
+      ctx.maximizedBounds = null;
+      ctx.restoreBounds = null;
+      ctx.lastNormalBounds = bounds;
+      sendMaximized(ctx);
+    }
+  } else {
+    ctx.lastNormalBounds = bounds;
+  }
+  layout(ctx);
+}
+
+// ---------- ウィンドウ ----------
+function restoreTabs(ctx) {
+  if (settings.startupMode === 'start') {
+    createTab(ctx, startPageUrl(ctx));
+    return;
+  }
+  if (settings.startupMode === 'url' && settings.startupUrl.trim()) {
+    createTab(ctx, resolveInput(ctx, settings.startupUrl));
+    return;
+  }
+  const saved = readJson('session.json', null);
+  const rawTabs = saved && Array.isArray(saved.tabs) ? saved.tabs.slice(0, 200) : [];
+  // 無効なタブを除いた分だけ activeIndex がずれるため、元の位置を保持する
+  const savedTabs = rawTabs
+    .map((t, originalIndex) => ({ t, originalIndex }))
+    .filter(({ t }) => t && typeof t === 'object' && (!t.url || isOpenableUrl(t.url)));
+  if (savedTabs.length === 0) {
+    createTab(ctx, startPageUrl(ctx));
+    return;
+  }
+  const wantedActive = Math.max(0, Number(saved.activeIndex) || 0);
+  let activeIndex = savedTabs.findIndex(({ originalIndex }) => originalIndex === wantedActive);
+  if (activeIndex < 0) {
+    // アクティブだったタブが無効なら、その後ろで一番近いタブを開く
+    activeIndex = savedTabs.findIndex(({ originalIndex }) => originalIndex > wantedActive);
+    if (activeIndex < 0) activeIndex = savedTabs.length - 1;
+  }
+  const created = savedTabs.map(({ t: savedTab }, index) => createTab(
+    ctx,
+    savedTab.url ? savedTab.url : startPageUrl(ctx),
+    {
+      activate: false,
+      lazy: index !== activeIndex,
+      title: typeof savedTab.title === 'string' ? savedTab.title.slice(0, 500) : '',
+      favicon: typeof savedTab.favicon === 'string' ? savedTab.favicon.slice(0, 4096) : '',
+      favicons: Array.isArray(savedTab.favicons)
+        ? savedTab.favicons.filter((u) => typeof u === 'string').slice(0, 12)
+        : null,
+    },
+  ));
+  activateTab(ctx, created[activeIndex].id);
+}
+
+function createWindow({ incognito = false, restore = false } = {}) {
+  const windowId = nextWindowId++;
+  // シークレットは persist: を付けないパーティション＝メモリ上だけ。
+  // ウィンドウごとに分けて、閉じたら中身を消す。
+  const partition = incognito ? `tamago-incognito-${windowId}` : null;
+  const ses = partition ? session.fromPartition(partition) : session.defaultSession;
+
+  const ctx = {
+    id: windowId,
+    win: null,
+    incognito,
+    partition,
+    isPrimary: restore && !incognito,
+    tabs: new Map(),
+    activeTabId: null,
+    sidePanelOpen: false,
+    sidebarCollapsed: false,
+    closedTabs: [],
+    downloads: [], // シークレット用（メモリ上だけ）
+    pseudoMaximized: false,
+    restoreBounds: null,
+    maximizedBounds: null,
+    lastNormalBounds: null,
+    suppressUnmaximize: false,
+    sessionSaveTimer: null,
+  };
+  windows.add(ctx);
+  setupSessionHandlers(ses, incognito ? ctx : null);
+
+  const offset = (windowId - 1) % 6 * 28;
+  ctx.win = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    x: undefined,
+    y: undefined,
+    minWidth: 880,
+    minHeight: 520,
+    title: incognito ? 'tamago シークレット' : 'tamago',
+    backgroundColor: incognito ? '#4a4230' : settings.bgColor,
+    frame: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      ...(partition ? { partition } : {}),
+    },
+  });
+  if (offset && !restore) {
+    const [x, y] = ctx.win.getPosition();
+    ctx.win.setPosition(x + offset, y + offset);
+  }
+  Menu.setApplicationMenu(null);
+
+  ctx.lastNormalBounds = ctx.win.getBounds();
+  ctx.win.on('maximize', () => handleNativeMaximize(ctx));
+  ctx.win.on('unmaximize', () => {
+    if (ctx.suppressUnmaximize) return;
+    ctx.pseudoMaximized = false;
+    ctx.maximizedBounds = null;
+    ctx.restoreBounds = null;
+    layout(ctx);
+    sendMaximized(ctx);
+  });
+  ctx.win.on('resize', () => trackWindowBounds(ctx));
+  ctx.win.on('move', () => trackWindowBounds(ctx));
+  ctx.win.on('restore', () => { attachActiveView(ctx); sendMaximized(ctx); });
+  ctx.win.on('focus', () => attachActiveView(ctx));
+  ctx.win.on('close', () => {
+    writeSession(ctx);
+    if (!ctx.incognito) flushHistory();
+  });
+  ctx.win.on('closed', () => {
+    windows.delete(ctx);
+    // シークレットの中身は閉じたら消す
+    if (incognito) {
+      ses.clearStorageData().catch(() => {});
+      ses.clearCache().catch(() => {});
+    }
+    ctx.win = null;
+  });
+
+  // UIウィンドウ自体は自前ページ以外へ遷移させない
+  ctx.win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  ctx.win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!targetUrl.startsWith('file://')) event.preventDefault();
+  });
+  ctx.win.webContents.on('will-frame-navigate', (event) => {
+    if (!event.url.startsWith('file://')) event.preventDefault();
+  });
+  ctx.win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  attachShortcuts(ctx, ctx.win.webContents);
+
+  if (restore && !incognito) {
+    restoreTabs(ctx);
+  } else {
+    createTab(ctx, startPageUrl(ctx));
+  }
+  return ctx;
+}
+
+// ディスプレイ構成や解像度が変わったら、疑似最大化中は合わせ直す
+function onDisplayMetricsChanged() {
+  for (const ctx of windows) {
+    if (ctx.pseudoMaximized && ctx.win && !ctx.win.isDestroyed()) {
+      ctx.maximizedBounds = maximizedBoundsFor(ctx.restoreBounds || ctx.win.getBounds());
+      ctx.win.setBounds(ctx.maximizedBounds);
+      layout(ctx);
+    }
+  }
+}
+
+// ---------- IPC ----------
+function withCtx(event, fn) {
+  // UIのメインフレームからのIPCだけ受ける
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return;
+  const ctx = ctxFromSender(event.sender);
+  if (ctx) fn(ctx);
+}
+
+ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
+  // UIが再読み込みされたら、main側のパネル/格納状態も初期に戻してずれないようにする
+  ctx.sidePanelOpen = false;
+  ctx.sidebarCollapsed = false;
+  ctx.win.webContents.send('window:mode', { incognito: ctx.incognito });
+  // タブはUIの読み込み完了前に作られるため、UI側が後から前面に来て
+  // コンテンツを覆う競合があり得る。準備完了時点で付け直して最前面にする。
+  attachActiveView(ctx);
+  layout(ctx);
+  sendState(ctx);
+  sendDataStateTo(ctx);
+  sendMaximized(ctx);
+}));
+ipcMain.on('ui:panel', (event, open) => withCtx(event, (ctx) => {
+  ctx.sidePanelOpen = Boolean(open);
+  layout(ctx);
+}));
+ipcMain.on('ui:sidebar-collapsed', (event, collapsed) => withCtx(event, (ctx) => {
+  ctx.sidebarCollapsed = Boolean(collapsed);
+  layout(ctx);
+}));
+
+ipcMain.on('window:minimize', (event) => withCtx(event, (ctx) => ctx.win.minimize()));
+ipcMain.on('window:toggle-maximize', (event) => withCtx(event, (ctx) => toggleMaximize(ctx)));
+ipcMain.on('window:close', (event) => withCtx(event, (ctx) => ctx.win.close()));
+ipcMain.on('window:new-incognito', (event) => withCtx(event, () => createWindow({ incognito: true })));
+
+ipcMain.on('tab:create', (event, input) => withCtx(event, (ctx) => {
+  const url = input ? resolveInput(ctx, input) : startPageUrl(ctx);
+  if (!isInternalUrl(url) && !/^(file|data):/i.test(url)) {
+    confirmOpenExternal(ctx, url);
+    return;
+  }
+  createTab(ctx, url);
+}));
+ipcMain.on('tab:close', (event, id) => withCtx(event, (ctx) => closeTab(ctx, id)));
+ipcMain.on('tab:activate', (event, id) => withCtx(event, (ctx) => activateTab(ctx, id)));
+
+ipcMain.on('nav:go', (event, input) => {
+  // 空入力のEnterでは遷移しない（スタートページへ飛ばさない）
+  if (!String(input || '').trim()) return;
+  withCtx(event, (ctx) => navigateActive(ctx, resolveInput(ctx, input)));
+});
+ipcMain.on('nav:home', (event) => withCtx(event, (ctx) => {
+  const url = settings.homeUrl.trim()
+    ? resolveInput(ctx, settings.homeUrl)
+    : startPageUrl(ctx);
+  navigateActive(ctx, url);
+}));
+ipcMain.on('nav:back', (event) => withCtx(event, (ctx) => {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (active && active.view) goBack(active.view.webContents);
+}));
+ipcMain.on('nav:forward', (event) => withCtx(event, (ctx) => {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (active && active.view) goForward(active.view.webContents);
+}));
+ipcMain.on('nav:reload', (event) => withCtx(event, (ctx) => {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (!active) return;
+  ensureView(ctx, active, { loadPending: false });
+  if (active.errorUrl) safeLoad(ctx, active, active.errorUrl);
+  else if (!active.view.webContents.getURL()
+    || active.view.webContents.getURL() === 'about:blank') {
+    safeLoad(ctx, active, active.url || startPageUrl(ctx));
+  } else active.view.webContents.reload();
+}));
+ipcMain.on('nav:stop', (event) => withCtx(event, (ctx) => {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (active && active.view) active.view.webContents.stop();
+}));
+ipcMain.on('find:query', (event, text, options) => withCtx(event, (ctx) => {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (!active || !active.view) return;
+  const query = String(text || '');
+  if (!query) {
+    stopFind(ctx, active);
+    return;
+  }
+  active.view.webContents.findInPage(query, {
+    forward: !options || options.forward !== false,
+    findNext: Boolean(options && options.findNext),
+  });
+}));
+ipcMain.on('find:stop', (event) => withCtx(event, (ctx) => {
+  stopFind(ctx, ctx.tabs.get(ctx.activeTabId));
+}));
+
+ipcMain.on('bookmark:toggle-current', (event) => withCtx(event, (ctx) => toggleCurrentBookmark(ctx)));
+ipcMain.on('bookmark:remove', (event, id) => withCtx(event, () => {
+  bookmarks = bookmarks.filter((b) => b.id !== id);
+  saveBookmarks();
+  sendDataState(true);
+}));
+ipcMain.on('bookmark:open', (event, id, options) => withCtx(event, (ctx) => {
+  const bookmark = bookmarks.find((b) => b.id === id);
+  if (bookmark) openUrl(ctx, bookmark.url, { newTab: Boolean(options && options.newTab) });
+}));
+
+ipcMain.on('history:open', (event, id, options) => withCtx(event, (ctx) => {
+  if (ctx.incognito) return;
+  const entry = history.find((h) => h.id === id);
+  if (entry) openUrl(ctx, entry.url, { newTab: Boolean(options && options.newTab) });
+}));
+ipcMain.on('history:remove', (event, id) => withCtx(event, (ctx) => {
+  if (ctx.incognito) return;
+  history = history.filter((h) => h.id !== id);
+  flushHistory();
+  sendDataState(true);
+}));
+ipcMain.on('history:clear', (event) => withCtx(event, (ctx) => {
+  if (ctx.incognito) return;
+  history = [];
+  flushHistory();
+  sendDataState(true);
+}));
+
+// 実行ファイル系は、開く前に一度確認する（ダウンロードしただけで実行しない）
+const EXECUTABLE_EXTENSIONS = new Set([
+  '.exe', '.msi', '.bat', '.cmd', '.com', '.scr', '.ps1', '.vbs', '.js',
+  '.jar', '.dmg', '.pkg', '.sh', '.appimage',
+]);
+async function openDownloadFile(ctx, entry) {
+  if (!entry || !entry.path || entry.state !== 'completed') return;
+  const ext = path.extname(entry.path).toLowerCase();
+  if (EXECUTABLE_EXTENSIONS.has(ext) && ctx.win && !ctx.win.isDestroyed()) {
+    const result = await dialog.showMessageBox(ctx.win, {
+      type: 'warning',
+      buttons: ['開く', 'キャンセル'],
+      defaultId: 1,
+      cancelId: 1,
+      message: '実行ファイルを開きますか？',
+      detail: `${entry.filename}
+ダウンロード元を信頼できる場合だけ開いてください。`,
+    });
+    if (result.response !== 0) return;
+  }
+  shell.openPath(entry.path).catch(() => {});
+}
+
+function findDownload(ctx, id) {
+  const list = ctx.incognito ? ctx.downloads : downloads;
+  return list.find((d) => d.id === id);
+}
+ipcMain.on('download:open-folder', (event, id) => withCtx(event, (ctx) => {
+  const entry = findDownload(ctx, id);
+  if (entry && entry.path) shell.showItemInFolder(entry.path);
+}));
+ipcMain.on('download:open-file', (event, id) => withCtx(event, (ctx) => {
+  openDownloadFile(ctx, findDownload(ctx, id));
+}));
+ipcMain.on('download:cancel', (event, id) => withCtx(event, (ctx) => {
+  // 自分のウィンドウから見えるダウンロードだけキャンセルできる
+  // （シークレットから通常側のダウンロードを止められないように）
+  if (!findDownload(ctx, id)) return;
+  const record = downloadItems.get(id);
+  if (record) record.item.cancel();
+}));
+ipcMain.on('download:clear-finished', (event) => withCtx(event, (ctx) => {
+  if (ctx.incognito) {
+    ctx.downloads = ctx.downloads.filter((d) => !d.finished);
+  } else {
+    downloads = downloads.filter((d) => !d.finished);
+    saveDownloads();
+  }
+  sendDataState(true);
+}));
+
+// 設定変更の即時反映: レイアウト、ズーム、疑似最大化の下余白。
+// ズームは既定値が変わったときだけ全タブへ反映する
+// （テーマ色等を変えただけで手動ズームが戻らないように）。
+function applySettings({ zoomChanged = false } = {}) {
+  for (const ctx of windows) {
+    if (ctx.win && !ctx.win.isDestroyed()) {
+      ctx.win.setBackgroundColor(ctx.incognito ? '#4a4230' : settings.bgColor);
+    }
+    layout(ctx);
+    if (zoomChanged) {
+      for (const tab of ctx.tabs.values()) {
+        if (tab.view) tab.view.webContents.setZoomFactor(settings.defaultZoom);
+      }
+    }
+    if (ctx.pseudoMaximized && ctx.win && !ctx.win.isDestroyed()) {
+      ctx.maximizedBounds = maximizedBoundsFor(ctx.restoreBounds || ctx.win.getBounds());
+      ctx.win.setBounds(ctx.maximizedBounds);
+      layout(ctx);
+    }
+  }
+  sendDataState(true);
+}
+
+function updateSettings(partial) {
+  if (!partial || typeof partial !== 'object') return;
+  const prevZoom = settings.defaultZoom;
+  // downloadDir はフォルダ選択ダイアログ／リセット経由でのみ変える
+  const { downloadDir: _ignored, ...rest } = partial;
+  settings = sanitizeSettings({ ...settings, ...rest });
+  saveSettings();
+  applySettings({ zoomChanged: settings.defaultZoom !== prevZoom });
+}
+
+ipcMain.on('settings:update', (event, partial) => withCtx(event, () => updateSettings(partial)));
+
+// 設定の初期化。確認を挟み、設定だけを既定値に戻す
+// （ブックマーク・履歴・ダウンロード記録・セッションは消さない）
+async function resetSettingsWithConfirm(ctx) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return false;
+  const result = await dialog.showMessageBox(ctx.win, {
+    type: 'question',
+    title: '設定の初期化',
+    message: '設定をすべて初期化しますか？',
+    detail: 'テーマ・サイズ・検索エンジン・起動時・タブ休止・最大化時の余白・'
+      + 'ダウンロード先・ズーム・文字サイズが既定値に戻ります。\n'
+      + 'ブックマーク・履歴・ダウンロード記録・開いているタブは消えません。',
+    buttons: ['初期化する', 'やめる'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (result.response !== 0) return false;
+  settings = { ...DEFAULT_SETTINGS };
+  saveSettings();
+  applySettings({ zoomChanged: true });
+  return true;
+}
+
+ipcMain.handle('settings:reset', (event) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return false;
+  return resetSettingsWithConfirm(ctxFromSender(event.sender));
+});
+
+async function pickDownloadDir(ctx) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return null;
+  const result = await dialog.showOpenDialog(ctx.win, {
+    properties: ['openDirectory', 'createDirectory'],
+    defaultPath: settings.downloadDir || app.getPath('downloads'),
+  });
+  if (result.canceled || result.filePaths.length === 0) return null;
+  settings = sanitizeSettings({ ...settings, downloadDir: result.filePaths[0] });
+  saveSettings();
+  sendDataState(true);
+  return settings.downloadDir;
+}
+
+ipcMain.handle('settings:pick-download-dir', (event) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return null;
+  return pickDownloadDir(ctxFromSender(event.sender));
+});
+
+function clearDownloadDir() {
+  settings = sanitizeSettings({ ...settings, downloadDir: '' });
+  saveSettings();
+  sendDataState(true);
+}
+ipcMain.on('settings:clear-download-dir', (event) => withCtx(event, () => clearDownloadDir()));
+
+// ---------- 内部ページ（tamago://）用IPC ----------
+// 送信元が tamago:// を表示中のタブのメインフレームであることを毎回確認する。
+// 外部サイトにはpreloadでAPI自体を公開していないが、二重に守る。
+// サブフレーム（iframe埋め込み）からのIPCは、送信元URLが tamago:// でも弾く。
+function internalCtxFromSender(event) {
+  const sender = event && event.sender;
+  if (!sender || sender.isDestroyed()) return null;
+  if (!event.senderFrame || event.senderFrame !== sender.mainFrame) return null;
+  const ctx = ctxFromWebContents(sender);
+  if (!ctx) return null;
+  if (!isTamagoUrl(sender.getURL())) return null;
+  return ctx;
+}
+
+// ホストごとに使える内部APIを絞る。typing / newtab / error / 未知ホストに
+// 設定変更や履歴全消去の権限は渡さない。
+const INTERNAL_API_ALLOW = {
+  settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open'],
+  history: ['getState', 'open', 'removeHistory', 'clearHistory'],
+  bookmarks: ['getState', 'open', 'addBookmark', 'removeBookmark'],
+  downloads: ['getState', 'open', 'downloadOpenFolder', 'downloadOpenFile', 'downloadCancel', 'downloadClearFinished'],
+  about: ['getState', 'open'],
+  version: ['getState', 'open'],
+  newtab: ['getState', 'open'],
+  typing: ['getState', 'typingBest'],
+  error: ['getState', 'open'],
+};
+function internalAllowed(event, action) {
+  const ctx = internalCtxFromSender(event);
+  if (!ctx) return null;
+  const host = tamagoHost(event.sender.getURL());
+  const allowed = Object.hasOwn(INTERNAL_API_ALLOW, host)
+    ? INTERNAL_API_ALLOW[host]
+    : ['getState', 'open']; // 未知ホストの案内ページ
+  return allowed.includes(action) ? ctx : null;
+}
+
+ipcMain.handle('internal:get-state', (event) => {
+  const ctx = internalAllowed(event, 'getState');
+  return ctx ? dataStateFor(ctx, tamagoHost(event.sender.getURL())) : null;
+});
+ipcMain.on('internal:update-settings', (event, partial) => {
+  if (!internalAllowed(event, 'updateSettings')) return;
+  updateSettings(partial);
+});
+ipcMain.handle('internal:reset-settings', (event) => (
+  resetSettingsWithConfirm(internalAllowed(event, 'resetSettings'))
+));
+ipcMain.handle('internal:pick-download-dir', (event) => (
+  pickDownloadDir(internalAllowed(event, 'pickDownloadDir'))
+));
+ipcMain.on('internal:clear-download-dir', (event) => {
+  if (internalAllowed(event, 'clearDownloadDir')) clearDownloadDir();
+});
+ipcMain.on('internal:open', (event, url, options) => {
+  const ctx = internalAllowed(event, 'open');
+  if (!ctx) return;
+  const target = normalizeInput(url);
+  if (target && isOpenableUrl(target)) {
+    openUrl(ctx, target, { newTab: Boolean(options && options.newTab) });
+  }
+});
+ipcMain.handle('internal:add-bookmark', (event, title, url) => {
+  if (!internalAllowed(event, 'addBookmark')) return { ok: false, reason: 'invalid' };
+  const target = normalizeInput(url);
+  if (!target || !isOpenableUrl(target)) return { ok: false, reason: 'invalid' };
+  if (bookmarks.some((b) => b.url === target)) return { ok: false, reason: 'duplicate' };
+  bookmarks.unshift({
+    id: nextDataId++,
+    title: String(title || '').slice(0, 200) || target,
+    url: target,
+    createdAt: Date.now(),
+  });
+  saveBookmarks();
+  sendDataState(true);
+  return { ok: true };
+});
+ipcMain.on('internal:remove-bookmark', (event, id) => {
+  if (!internalAllowed(event, 'removeBookmark')) return;
+  bookmarks = bookmarks.filter((b) => b.id !== id);
+  saveBookmarks();
+  sendDataState(true);
+});
+ipcMain.on('internal:remove-history', (event, id) => {
+  const ctx = internalAllowed(event, 'removeHistory');
+  if (!ctx || ctx.incognito) return;
+  history = history.filter((h) => h.id !== id);
+  flushHistory();
+  sendDataState(true);
+});
+ipcMain.on('internal:clear-history', (event) => {
+  const ctx = internalAllowed(event, 'clearHistory');
+  if (!ctx || ctx.incognito) return;
+  history = [];
+  flushHistory();
+  sendDataState(true);
+});
+ipcMain.on('internal:download-open-folder', (event, id) => {
+  const ctx = internalAllowed(event, 'downloadOpenFolder');
+  if (!ctx) return;
+  const entry = findDownload(ctx, id);
+  if (entry && entry.path) shell.showItemInFolder(entry.path);
+});
+ipcMain.on('internal:download-open-file', (event, id) => {
+  const ctx = internalAllowed(event, 'downloadOpenFile');
+  if (!ctx) return;
+  openDownloadFile(ctx, findDownload(ctx, id));
+});
+ipcMain.on('internal:download-cancel', (event, id) => {
+  const ctx = internalAllowed(event, 'downloadCancel');
+  if (!ctx || !findDownload(ctx, id)) return;
+  const record = downloadItems.get(id);
+  if (record) record.item.cancel();
+});
+ipcMain.on('internal:download-clear-finished', (event) => {
+  const ctx = internalAllowed(event, 'downloadClearFinished');
+  if (!ctx) return;
+  if (ctx.incognito) {
+    ctx.downloads = ctx.downloads.filter((d) => !d.finished);
+  } else {
+    downloads = downloads.filter((d) => !d.finished);
+    saveDownloads();
+  }
+  sendDataState(true);
+});
+ipcMain.on('internal:typing-best', (event, result) => {
+  const ctx = internalAllowed(event, 'typingBest');
+  if (!ctx || ctx.incognito) return; // シークレットでは保存しない
+  if (!result || !Number.isFinite(Number(result.score))) return;
+  const score = Math.max(0, Math.round(Number(result.score)));
+  if (typingBest && typingBest.score >= score) return;
+  typingBest = {
+    score,
+    accuracy: clampNumber(result.accuracy, 0, 100, 0),
+    wpm: Math.max(0, Math.round(Number(result.wpm) || 0)),
+    date: Date.now(),
+  };
+  writeJson('typing.json', typingBest);
+  sendDataState(true);
+});
+
+// 多重起動すると同じuserDataを互いに上書きしてしまうため、
+// シングルインスタンスにして2回目の起動は既存ウィンドウを前面化する。
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+app.on('second-instance', () => {
+  const ctx = [...windows].find((c) => c.win && !c.win.isDestroyed());
+  if (ctx) {
+    if (ctx.win.isMinimized()) ctx.win.restore();
+    ctx.win.focus();
+  }
+});
+
+app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
+  configureWebAuthnIfAvailable();
+  loadData();
+  setupSessionHandlers(session.defaultSession, null);
+  screen.on('display-metrics-changed', onDisplayMetricsChanged);
+  setInterval(checkTabSleep, 30 * 1000);
+  createWindow({ restore: true });
+});
+
+app.on('window-all-closed', () => {
+  flushHistory();
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) createWindow({ restore: true });
+});

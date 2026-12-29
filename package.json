@@ -1,0 +1,14 @@
+{
+  "description": "tamago - 縦タブのシンプルなElectronブラウザ",
+  "devDependencies": {
+    "electron": "^33.0.0"
+  },
+  "main": "main.js",
+  "name": "tamago",
+  "productName": "tamago",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/typing.test.js tests/normalize-input.test.js"
+  },
+  "version": "0.1.0"
+}

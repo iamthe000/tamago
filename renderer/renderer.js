@@ -1,0 +1,839 @@
+const api = window.browserAPI;
+
+const tabList = document.getElementById('tab-list');
+const address = document.getElementById('address');
+const backButton = document.getElementById('back');
+const forwardButton = document.getElementById('forward');
+const reloadButton = document.getElementById('reload');
+const sidebarSearchInput = document.getElementById('sidebar-search-input');
+const findInput = document.getElementById('find-input');
+const findCount = document.getElementById('find-count');
+const sidebarToggle = document.getElementById('sidebar-toggle');
+const sidePanel = document.getElementById('side-panel');
+const sidePanelTitle = document.getElementById('side-panel-title');
+const bookmarkToggleButton = document.getElementById('bookmark-toggle-current');
+const historyFilter = document.getElementById('history-filter');
+const startupUrlInput = document.getElementById('setting-startup-url');
+
+// アイコンはすべてSVG（絵文字は使わない）
+const CLOSE_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">' +
+  '<line x1="5" y1="5" x2="19" y2="19"></line><line x1="19" y1="5" x2="5" y2="19"></line></svg>';
+const DEFAULT_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="8.5"></circle>' +
+  '<path d="M3.5 12h17M12 3.5c2.6 2.3 3.9 5.2 3.9 8.5s-1.3 6.2-3.9 8.5c-2.6-2.3-3.9-5.2-3.9-8.5S9.4 5.8 12 3.5z"></path></svg>';
+
+const PANEL_TITLES = {
+  bookmarks: 'ブックマーク',
+  downloads: 'ダウンロード',
+  history: '履歴',
+  settings: '設定',
+};
+
+let lastActiveId = null;
+let currentUrl = '';
+let addressDirty = false;
+let dataState = { settings: {}, bookmarks: [], history: [], downloads: [], incognito: false };
+let openPanelName = null;
+let sidebarCollapsed = false;
+let incognito = false;
+
+// シークレットウィンドウでは卵がサングラスを掛け、背景が暗くなる（CSS側）
+api.onMode((mode) => {
+  incognito = Boolean(mode && mode.incognito);
+  document.body.classList.toggle('incognito', incognito);
+  document.title = incognito ? 'tamago シークレット' : 'tamago';
+});
+
+// ---------- タブ ----------
+function renderTabs(state) {
+  tabList.replaceChildren();
+  for (const tab of state.tabs) {
+    const el = document.createElement('div');
+    el.className = 'tab' + (tab.active ? ' active' : '') + (tab.sleeping ? ' sleeping' : '');
+    el.title = tab.sleeping ? `${tab.title}（休止中）` : tab.title;
+
+    const icon = document.createElement('span');
+    icon.className = 'tab-icon';
+    if (tab.loading) {
+      const spinner = document.createElement('span');
+      spinner.className = 'spinner';
+      icon.appendChild(spinner);
+    } else if ((tab.favicons && tab.favicons.length > 0) || tab.favicon) {
+      // 候補を順に試す。壊れている・1pxの透明画像等は次候補へ落とし、
+      // 全部だめなら地球儀に戻す（壊れた画像アイコンは出さない）。
+      const candidates = tab.favicons && tab.favicons.length > 0 ? tab.favicons : [tab.favicon];
+      const img = document.createElement('img');
+      img.alt = '';
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      let index = 0;
+      const tryNext = () => {
+        if (index >= candidates.length) {
+          icon.innerHTML = DEFAULT_ICON;
+          return;
+        }
+        img.src = candidates[index++];
+      };
+      img.onerror = tryNext;
+      img.onload = () => {
+        if (img.naturalWidth <= 1 || img.naturalHeight <= 1) tryNext();
+      };
+      icon.appendChild(img);
+      tryNext();
+    } else {
+      icon.innerHTML = DEFAULT_ICON;
+    }
+
+    const title = document.createElement('span');
+    title.className = 'tab-title';
+    title.textContent = tab.title;
+
+    const close = document.createElement('button');
+    close.className = 'tab-close';
+    close.innerHTML = CLOSE_ICON;
+    close.title = 'タブを閉じる (Ctrl+W)';
+    close.addEventListener('click', (event) => {
+      event.stopPropagation();
+      api.closeTab(tab.id);
+    });
+
+    el.append(icon, title, close);
+    el.addEventListener('click', () => api.activateTab(tab.id));
+    // 中クリックで閉じる
+    el.addEventListener('auxclick', (event) => {
+      if (event.button === 1 && !event.target.closest('button')) api.closeTab(tab.id);
+    });
+    tabList.appendChild(el);
+  }
+
+  const active = state.tabs.find((tab) => tab.active);
+  currentUrl = active ? active.url : '';
+  if (state.activeId !== lastActiveId) {
+    const activeEl = tabList.querySelector('.tab.active');
+    if (activeEl) activeEl.scrollIntoView({ block: 'nearest' });
+  }
+  // アドレスバー編集中（未編集でフォーカス中は除く）は入力を上書きしない
+  if (active && (document.activeElement !== address || !addressDirty)) {
+    address.value = active.url;
+  }
+  // タブが切り替わったらページ内検索を新しいタブで掛け直す
+  if (state.activeId !== lastActiveId) {
+    lastActiveId = state.activeId;
+    findCount.textContent = '';
+    if (findInput.value) api.find(findInput.value, { forward: true, findNext: false });
+  }
+  backButton.disabled = !state.canGoBack;
+  forwardButton.disabled = !state.canGoForward;
+  reloadButton.classList.toggle('loading', state.loading);
+  reloadButton.title = state.loading ? '読み込みを中止' : '再読み込み (Ctrl+R)';
+  reloadButton.dataset.loading = state.loading ? '1' : '';
+  renderBookmarkToggle();
+}
+
+// ---------- サイドバー格納 ----------
+function setSidebarCollapsed(collapsed) {
+  sidebarCollapsed = collapsed;
+  document.body.classList.toggle('sidebar-collapsed', collapsed);
+  sidebarToggle.title = collapsed ? '縦タブを展開' : '縦タブを格納';
+  api.setSidebarCollapsed(collapsed);
+}
+sidebarToggle.addEventListener('click', () => setSidebarCollapsed(!sidebarCollapsed));
+
+// 格納中は検索ピルを押すと展開してフォーカス
+document.getElementById('sidebar-search').addEventListener('click', () => {
+  if (sidebarCollapsed) {
+    setSidebarCollapsed(false);
+    sidebarSearchInput.focus();
+  }
+});
+
+// ---------- パネル ----------
+function setPanel(name) {
+  openPanelName = name;
+  document.body.classList.toggle('panel-open', Boolean(name));
+  // ダウンロード一覧を見たら、完了／失敗のバッジとトーストは消す
+  if (name === 'downloads') clearDownloadAttention();
+  sidePanel.hidden = !name;
+  if (name) {
+    sidePanelTitle.textContent = PANEL_TITLES[name] || '';
+    for (const page of document.querySelectorAll('.panel-page')) {
+      page.classList.toggle('active', page.id === `page-${name}`);
+    }
+  }
+  for (const [key, id] of Object.entries({
+    bookmarks: 'icon-bookmarks',
+    downloads: 'icon-downloads',
+    history: 'icon-history',
+    settings: 'icon-settings',
+  })) {
+    document.getElementById(id).classList.toggle('active', key === name);
+  }
+  api.setPanelOpen(Boolean(name));
+}
+
+function togglePanel(name) {
+  setPanel(openPanelName === name ? null : name);
+}
+
+document.getElementById('icon-bookmarks').addEventListener('click', () => togglePanel('bookmarks'));
+document.getElementById('icon-downloads').addEventListener('click', () => togglePanel('downloads'));
+document.getElementById('icon-history').addEventListener('click', () => togglePanel('history'));
+document.getElementById('icon-settings').addEventListener('click', () => togglePanel('settings'));
+document.getElementById('side-panel-close').addEventListener('click', () => setPanel(null));
+api.onOpenPanel((name) => setPanel(name));
+api.onTogglePanel((name) => togglePanel(name));
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const active = document.activeElement;
+  if (active && active !== document.body
+    && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+    active.blur(); // 入力中はまずフォーカスを外すだけ
+    return;
+  }
+  if (openPanelName) setPanel(null);
+});
+
+// ---------- 一覧描画の共通部品 ----------
+function makeListItem({ title, sub, onClick, onDelete, deleteTitle }) {
+  const li = document.createElement('li');
+  li.className = 'list-item';
+  li.title = title;
+
+  const main = document.createElement('div');
+  main.className = 'list-item-main';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'list-item-title';
+  titleEl.textContent = title;
+  const subEl = document.createElement('div');
+  subEl.className = 'list-item-sub';
+  subEl.textContent = sub;
+  main.append(titleEl, subEl);
+  li.appendChild(main);
+
+  if (onDelete) {
+    const del = document.createElement('button');
+    del.className = 'list-item-delete';
+    del.innerHTML = CLOSE_ICON;
+    del.title = deleteTitle || '削除';
+    del.addEventListener('click', (event) => {
+      event.stopPropagation();
+      onDelete();
+    });
+    li.appendChild(del);
+  }
+  if (onClick) {
+    li.addEventListener('click', (event) => onClick(event));
+    li.addEventListener('auxclick', (event) => {
+      if (event.button === 1 && !event.target.closest('button')) onClick(event);
+    });
+  }
+  return li;
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
+function formatDateTime(timestamp) {
+  if (!timestamp) return '';
+  const date = new Date(timestamp);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+// ---------- ブックマーク ----------
+function renderBookmarkToggle() {
+  const bookmarked = currentUrl && dataState.bookmarks.some((b) => b.url === currentUrl);
+  const host = /^tamago:\/\/([^/?#]+)/i.exec(currentUrl || '');
+  const unbookmarkable = !currentUrl || (host && ['newtab', 'error'].includes(host[1].toLowerCase()));
+  bookmarkToggleButton.disabled = unbookmarkable;
+  bookmarkToggleButton.textContent = bookmarked
+    ? '現在のページのブックマークを外す'
+    : '現在のページをブックマーク';
+}
+
+function renderBookmarks() {
+  const list = document.getElementById('bookmark-list');
+  list.replaceChildren();
+  for (const bookmark of dataState.bookmarks) {
+    list.appendChild(makeListItem({
+      title: bookmark.title || bookmark.url,
+      sub: bookmark.url,
+      onClick: (event) => api.openBookmark(bookmark.id, event.ctrlKey || event.metaKey || event.button === 1),
+      onDelete: () => api.removeBookmark(bookmark.id),
+      deleteTitle: 'ブックマークを削除',
+    }));
+  }
+  renderBookmarkToggle();
+}
+bookmarkToggleButton.addEventListener('click', () => api.toggleCurrentBookmark());
+
+// ---------- ダウンロード ----------
+const DOWNLOAD_STATE_LABELS = {
+  progressing: 'ダウンロード中',
+  completed: '完了',
+  cancelled: 'キャンセル',
+  interrupted: '中断',
+};
+
+function downloadStateLabel(download) {
+  if (download.state === 'interrupted' && !download.finished) return '中断中';
+  return DOWNLOAD_STATE_LABELS[download.state] || download.state;
+}
+
+function renderDownloads() {
+  const list = document.getElementById('download-list');
+  list.replaceChildren();
+  for (const download of dataState.downloads) {
+    const label = downloadStateLabel(download);
+    const sizeText = download.total > 0
+      ? `${formatBytes(download.received)} / ${formatBytes(download.total)}`
+      : formatBytes(download.received);
+    const li = makeListItem({
+      title: download.filename,
+      sub: `${label} ・ ${sizeText}`,
+      onClick: download.state === 'completed'
+        ? () => api.openDownloadFile(download.id)
+        : null,
+    });
+
+    if (!download.finished) {
+      const progress = document.createElement('div');
+      progress.className = 'download-progress';
+      const bar = document.createElement('div');
+      bar.className = 'download-progress-bar';
+      const ratio = download.total > 0 ? Math.min(1, download.received / download.total) : 0;
+      bar.style.transform = `scaleX(${ratio})`;
+      progress.appendChild(bar);
+      li.querySelector('.list-item-main').appendChild(progress);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'download-actions';
+    if (!download.finished) {
+      const cancel = document.createElement('button');
+      cancel.textContent = 'キャンセル';
+      cancel.addEventListener('click', (event) => {
+        event.stopPropagation();
+        api.cancelDownload(download.id);
+      });
+      actions.appendChild(cancel);
+    } else if (download.state === 'completed') {
+      const openFolder = document.createElement('button');
+      openFolder.textContent = 'フォルダを開く';
+      openFolder.addEventListener('click', (event) => {
+        event.stopPropagation();
+        api.openDownloadFolder(download.id);
+      });
+      actions.appendChild(openFolder);
+    }
+    if (actions.childElementCount > 0) {
+      li.querySelector('.list-item-main').appendChild(actions);
+    }
+    list.appendChild(li);
+  }
+}
+document.getElementById('download-clear').addEventListener('click', () => api.clearFinishedDownloads());
+
+// ---------- ダウンロードの控えめな通知 ----------
+// パネルは自動で開かない。進行中はアイコン周りのリングと件数バッジ、
+// 完了／失敗はバッジの変化とトップバー内の小さなトーストで知らせる。
+const downloadButton = document.getElementById('icon-downloads');
+const downloadBadge = document.getElementById('download-badge');
+const downloadRingBar = downloadButton.querySelector('.download-ring-bar');
+const downloadToast = document.getElementById('download-toast');
+const downloadToastText = document.getElementById('download-toast-text');
+const CHECK_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<polyline points="4.5,12.5 10,18 19.5,6"></polyline></svg>';
+const ALERT_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true">' +
+  '<line x1="12" y1="4.5" x2="12" y2="14"></line><line x1="12" y1="18.6" x2="12" y2="19"></line></svg>';
+
+let downloadStatesSeen = null; // id -> state（初回は過去分を通知しない）
+let downloadAttention = null; // 'completed' | 'failed' | null
+let downloadAttentionTimer = null;
+let downloadToastTimer = null;
+
+function hideDownloadToast() {
+  downloadToast.hidden = true;
+  if (downloadToastTimer) clearTimeout(downloadToastTimer);
+  downloadToastTimer = null;
+}
+
+function clearDownloadAttention() {
+  downloadAttention = null;
+  if (downloadAttentionTimer) clearTimeout(downloadAttentionTimer);
+  downloadAttentionTimer = null;
+  hideDownloadToast();
+  updateDownloadIndicator(dataState.downloads || [], false);
+}
+
+function showDownloadToast(download, failed) {
+  if (openPanelName === 'downloads') return;
+  downloadToastText.textContent = failed
+    ? `${download.filename} のダウンロードに失敗しました`
+    : `${download.filename} をダウンロードしました`;
+  downloadToast.title = downloadToastText.textContent;
+  downloadToast.classList.toggle('failed', failed);
+  downloadToast.hidden = false;
+  if (downloadToastTimer) clearTimeout(downloadToastTimer);
+  downloadToastTimer = setTimeout(hideDownloadToast, 4500);
+}
+
+downloadToast.addEventListener('click', () => setPanel('downloads'));
+
+function noteDownloadFinished(download, state) {
+  // 一覧を開いて見ている最中なら、バッジもトーストも要らない
+  if (openPanelName === 'downloads') return;
+  const failed = state === 'interrupted';
+  // 失敗は一覧を見るまでバッジを残し、完了はしばらくしたら消す。
+  // 完了が未確認の失敗バッジを上書きしない。
+  if (!failed && downloadAttention === 'failed') {
+    showDownloadToastIfOwn(download, false);
+    return;
+  }
+  downloadAttention = failed ? 'failed' : 'completed';
+  if (downloadAttentionTimer) clearTimeout(downloadAttentionTimer);
+  downloadAttentionTimer = failed
+    ? null
+    : setTimeout(() => {
+      if (downloadAttention === 'completed') {
+        downloadAttention = null;
+        updateDownloadIndicator(dataState.downloads || [], false);
+      }
+    }, 6000);
+  showDownloadToastIfOwn(download, failed);
+}
+
+// トーストはダウンロードを始めたウィンドウにだけ出す
+function showDownloadToastIfOwn(download, failed) {
+  if (download.windowId === undefined || download.windowId === null
+    || download.windowId === dataState.windowId) {
+    showDownloadToast(download, failed);
+  }
+}
+
+function updateDownloadIndicator(downloads, detectTransitions = true) {
+  const list = Array.isArray(downloads) ? downloads : [];
+
+  if (detectTransitions) {
+    if (downloadStatesSeen === null) {
+      // 起動直後の過去分は通知しない
+      downloadStatesSeen = new Map(list.map((d) => [d.id, { state: d.state, finished: d.finished }]));
+    } else {
+      for (const download of list) {
+        const previous = downloadStatesSeen.get(download.id);
+        // interrupted は再開して completed になることがあるため、
+        // finished になった瞬間だけ通知する
+        const finishedNow = download.finished
+          && (download.state === 'completed' || download.state === 'interrupted')
+          && (!previous || !previous.finished);
+        if (finishedNow) noteDownloadFinished(download, download.state);
+        downloadStatesSeen.set(download.id, { state: download.state, finished: download.finished });
+      }
+      const currentIds = new Set(list.map((d) => d.id));
+      for (const id of [...downloadStatesSeen.keys()]) {
+        if (!currentIds.has(id)) downloadStatesSeen.delete(id);
+      }
+    }
+  }
+
+  if (downloadAttention === 'failed'
+    && !list.some((d) => d.finished && d.state === 'interrupted')) {
+    downloadAttention = null;
+  }
+  const progressing = list.filter((d) => !d.finished);
+  const downloading = progressing.length > 0;
+  downloadButton.classList.toggle('downloading', downloading);
+
+  if (downloading) {
+    const known = progressing.filter((d) => d.total > 0);
+    const indeterminate = known.length === 0;
+    downloadButton.classList.toggle('indeterminate', indeterminate);
+    if (!indeterminate) {
+      const received = known.reduce((sum, d) => sum + Math.min(d.received, d.total), 0);
+      const total = known.reduce((sum, d) => sum + d.total, 0);
+      const ratio = total > 0 ? Math.min(1, received / total) : 0;
+      downloadRingBar.style.strokeDashoffset = String(62.83 * (1 - ratio));
+    }
+    downloadBadge.hidden = false;
+    downloadBadge.className = '';
+    downloadBadge.textContent = progressing.length > 1 ? String(progressing.length) : '';
+    downloadButton.title = `ダウンロード中（${progressing.length}件） (Ctrl+J)`;
+  } else if (downloadAttention) {
+    downloadButton.classList.remove('indeterminate');
+    downloadBadge.hidden = false;
+    downloadBadge.className = downloadAttention;
+    downloadBadge.innerHTML = downloadAttention === 'failed' ? ALERT_ICON : CHECK_ICON;
+    downloadButton.title = downloadAttention === 'failed'
+      ? 'ダウンロードに失敗しました (Ctrl+J)'
+      : 'ダウンロードが完了しました (Ctrl+J)';
+  } else {
+    downloadButton.classList.remove('indeterminate');
+    downloadBadge.hidden = true;
+    downloadBadge.className = '';
+    downloadBadge.textContent = '';
+    downloadButton.title = 'ダウンロード (Ctrl+J)';
+  }
+}
+
+// ---------- 履歴 ----------
+function renderHistory() {
+  const list = document.getElementById('history-list');
+  const query = historyFilter.value.trim().toLowerCase();
+  list.replaceChildren();
+  list.classList.toggle('filtered-empty', Boolean(query) && dataState.history.length > 0);
+  for (const entry of dataState.history) {
+    if (query && !`${entry.title} ${entry.url}`.toLowerCase().includes(query)) continue;
+    list.appendChild(makeListItem({
+      title: entry.title || entry.url,
+      sub: `${formatDateTime(entry.visitedAt)} ・ ${entry.url}`,
+      onClick: (event) => api.openHistory(entry.id, event.ctrlKey || event.metaKey || event.button === 1),
+      onDelete: () => api.removeHistory(entry.id),
+      deleteTitle: '履歴から削除',
+    }));
+  }
+}
+historyFilter.addEventListener('input', renderHistory);
+document.getElementById('history-filter-form').addEventListener('submit', (event) => event.preventDefault());
+document.getElementById('history-clear').addEventListener('click', () => {
+  if (window.confirm('履歴をすべて消しますか？')) api.clearHistory();
+});
+
+// ---------- 設定 ----------
+// スライダーや色の連続変更はまとめて送る
+let pendingSettings = {};
+let settingsSendTimer = null;
+function queueSettings(partial) {
+  pendingSettings = { ...pendingSettings, ...partial };
+  if (settingsSendTimer) return;
+  settingsSendTimer = setTimeout(() => {
+    settingsSendTimer = null;
+    const toSend = pendingSettings;
+    pendingSettings = {};
+    api.updateSettings(toSend);
+  }, 150);
+}
+
+function inkFor(hex) {
+  // 背景の明るさで文字色を切り替える（暗いテーマでも読めるように）
+  const match = /^#([0-9a-f]{6})$/i.exec(hex || '');
+  if (!match) return null;
+  const n = parseInt(match[1], 16);
+  const luminance = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return luminance > 0.6 ? '#4a3f14' : '#fff8dd';
+}
+
+function applyVisualSettings(settings) {
+  const root = document.documentElement.style;
+  if (settings.bgColor) {
+    root.setProperty('--bg', settings.bgColor);
+    const ink = inkFor(settings.bgColor);
+    if (ink) root.setProperty('--title-ink', ink);
+  }
+  if (settings.topbarColor) {
+    root.setProperty('--topbar', settings.topbarColor);
+    const ink = inkFor(settings.topbarColor);
+    if (ink) root.setProperty('--topbar-ink', ink);
+  }
+  if (settings.activeTabColor) {
+    root.setProperty('--active-tab', settings.activeTabColor);
+    const ink = inkFor(settings.activeTabColor);
+    if (ink) root.setProperty('--active-tab-ink', ink);
+  }
+  if (settings.sidebarWidth) root.setProperty('--sidebar-width', `${settings.sidebarWidth}px`);
+  if (settings.tabHeight) root.setProperty('--tab-height', `${settings.tabHeight}px`);
+  if (settings.tabFontSize) root.setProperty('--tab-font-size', `${settings.tabFontSize}px`);
+}
+
+function setInputValue(el, value) {
+  if (el && document.activeElement !== el) el.value = value;
+}
+
+const settingEls = {
+  bgColor: document.getElementById('setting-bg-color'),
+  topbarColor: document.getElementById('setting-topbar-color'),
+  activeColor: document.getElementById('setting-active-color'),
+  sidebarWidth: document.getElementById('setting-sidebar-width'),
+  tabHeight: document.getElementById('setting-tab-height'),
+  tabFont: document.getElementById('setting-tab-font'),
+  tabSleep: document.getElementById('setting-tab-sleep'),
+  maxMargin: document.getElementById('setting-max-margin'),
+  zoom: document.getElementById('setting-zoom'),
+  fontSize: document.getElementById('setting-font-size'),
+  downloadDirLabel: document.getElementById('setting-download-dir-label'),
+  downloadAskFilename: document.getElementById('setting-download-ask'),
+  homeUrl: document.getElementById('setting-home-url'),
+};
+
+function renderSettings() {
+  const settings = dataState.settings || {};
+  applyVisualSettings(settings);
+  for (const radio of document.querySelectorAll('input[name="search-engine"]')) {
+    radio.checked = radio.value === settings.searchEngine;
+  }
+  for (const radio of document.querySelectorAll('input[name="startup-mode"]')) {
+    radio.checked = radio.value === settings.startupMode;
+  }
+  setInputValue(startupUrlInput, settings.startupUrl || '');
+  startupUrlInput.disabled = settings.startupMode !== 'url';
+  setInputValue(settingEls.homeUrl, settings.homeUrl || '');
+  setInputValue(settingEls.bgColor, settings.bgColor || '#f6df9a');
+  setInputValue(settingEls.topbarColor, settings.topbarColor || '#8a7d4f');
+  setInputValue(settingEls.activeColor, settings.activeTabColor || '#fbeec0');
+  setInputValue(settingEls.sidebarWidth, settings.sidebarWidth ?? 212);
+  setInputValue(settingEls.tabHeight, settings.tabHeight ?? 34);
+  setInputValue(settingEls.tabFont, settings.tabFontSize ?? 13);
+  setInputValue(settingEls.tabSleep, settings.tabSleepMinutes ?? 30);
+  setInputValue(settingEls.maxMargin, settings.maximizeBottomMargin ?? 48);
+  setInputValue(settingEls.zoom, Math.round((settings.defaultZoom ?? 1) * 100));
+  setInputValue(settingEls.fontSize, settings.fontSize ?? 16);
+  settingEls.downloadDirLabel.textContent = settings.downloadDir
+    ? `保存先: ${settings.downloadDir}`
+    : '保存先: ダウンロードフォルダ';
+  if (document.activeElement !== settingEls.downloadAskFilename) {
+    settingEls.downloadAskFilename.checked = Boolean(settings.downloadAskFilename);
+  }
+  updateSettingValueLabels(settings);
+}
+
+function updateSettingValueLabels(settings) {
+  const s = settings || dataState.settings || {};
+  const set = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  set('value-sidebar-width', `${s.sidebarWidth ?? 212}px`);
+  set('value-tab-height', `${s.tabHeight ?? 34}px`);
+  set('value-tab-font', `${s.tabFontSize ?? 13}px`);
+  set('value-tab-sleep', (s.tabSleepMinutes ?? 30) === 0 ? '無効' : `${s.tabSleepMinutes}分`);
+  set('value-max-margin', `${s.maximizeBottomMargin ?? 48}px`);
+  set('value-zoom', `${Math.round((s.defaultZoom ?? 1) * 100)}%`);
+  set('value-font-size', `${s.fontSize ?? 16}px`);
+}
+
+for (const radio of document.querySelectorAll('input[name="search-engine"]')) {
+  radio.addEventListener('change', () => {
+    if (radio.checked) api.updateSettings({ searchEngine: radio.value });
+  });
+}
+for (const radio of document.querySelectorAll('input[name="startup-mode"]')) {
+  radio.addEventListener('change', () => {
+    if (radio.checked) api.updateSettings({ startupMode: radio.value });
+  });
+}
+function bindTextSetting(el, key) {
+  let timer = null;
+  const save = () => api.updateSettings({ [key]: el.value.trim() });
+  el.addEventListener('input', () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(save, 600);
+  });
+  el.addEventListener('change', () => {
+    if (timer) clearTimeout(timer);
+    save();
+  });
+}
+bindTextSetting(startupUrlInput, 'startupUrl');
+bindTextSetting(settingEls.homeUrl, 'homeUrl');
+
+// テーマプリセット
+for (const preset of document.querySelectorAll('#theme-presets .preset')) {
+  preset.addEventListener('click', () => {
+    api.updateSettings({
+      bgColor: preset.dataset.bg,
+      topbarColor: preset.dataset.topbar,
+      activeTabColor: preset.dataset.active,
+    });
+  });
+}
+settingEls.bgColor.addEventListener('input', () => queueSettings({ bgColor: settingEls.bgColor.value }));
+settingEls.topbarColor.addEventListener('input', () => queueSettings({ topbarColor: settingEls.topbarColor.value }));
+settingEls.activeColor.addEventListener('input', () => queueSettings({ activeTabColor: settingEls.activeColor.value }));
+
+// スライダー類。表示ラベルはその場で更新し、保存はまとめて送る
+function bindRange(el, key, transform) {
+  el.addEventListener('input', () => {
+    const value = transform ? transform(Number(el.value)) : Number(el.value);
+    updateSettingValueLabels({ ...dataState.settings, ...pendingSettings, [key]: value });
+    // 見た目に効くものは保存を待たずその場で反映する
+    applyVisualSettings({ ...dataState.settings, ...pendingSettings, [key]: value });
+    queueSettings({ [key]: value });
+  });
+}
+bindRange(settingEls.sidebarWidth, 'sidebarWidth');
+bindRange(settingEls.tabHeight, 'tabHeight');
+bindRange(settingEls.tabFont, 'tabFontSize');
+bindRange(settingEls.tabSleep, 'tabSleepMinutes');
+bindRange(settingEls.maxMargin, 'maximizeBottomMargin');
+bindRange(settingEls.zoom, 'defaultZoom', (v) => v / 100);
+bindRange(settingEls.fontSize, 'fontSize');
+
+document.getElementById('setting-download-dir-pick').addEventListener('click', () => {
+  api.pickDownloadDir();
+});
+document.getElementById('setting-download-dir-clear').addEventListener('click', () => {
+  api.clearDownloadDir();
+});
+settingEls.downloadAskFilename.addEventListener('change', () => {
+  api.updateSettings({ downloadAskFilename: settingEls.downloadAskFilename.checked });
+});
+
+// 設定の初期化。確認ダイアログはメイン側で出す。
+// 直前のスライダー変更が遅れて届いて初期化を上書きしないよう、未送信分は捨てる
+document.getElementById('setting-reset').addEventListener('click', async () => {
+  const pending = pendingSettings;
+  if (settingsSendTimer) {
+    clearTimeout(settingsSendTimer);
+    settingsSendTimer = null;
+  }
+  pendingSettings = {};
+  let done = false;
+  try {
+    done = await api.resetSettings();
+  } catch {
+    done = false;
+  }
+  if (!done) {
+    // キャンセルされたら、捨てた未送信の変更を送り直して表示も合わせる
+    if (Object.keys(pending).length > 0) api.updateSettings(pending);
+    renderSettings();
+  }
+});
+
+// ---------- データ状態 ----------
+// ダウンロード進捗のたびに全パネルを描き直さないよう、変わったものだけ描く
+const lastRendered = {};
+function renderIfChanged(key, value, render) {
+  const signature = JSON.stringify(value);
+  if (lastRendered[key] === signature) return;
+  lastRendered[key] = signature;
+  render();
+}
+
+api.onDataState((state) => {
+  dataState = state;
+  if (state.incognito !== undefined && state.incognito !== incognito) {
+    incognito = Boolean(state.incognito);
+    document.body.classList.toggle('incognito', incognito);
+    // サングラスボタンはシークレット側でも同じくシークレットウィンドウを開く
+    const incognitoButton = document.getElementById('new-incognito');
+    const label = incognito
+      ? 'もう1つシークレットウィンドウを開く (Ctrl+Shift+N)'
+      : 'シークレットウィンドウを開く (Ctrl+Shift+N)';
+    incognitoButton.title = label;
+    incognitoButton.setAttribute('aria-label', label);
+  }
+  document.getElementById('history-note').hidden = !incognito;
+  document.getElementById('bookmark-note').hidden = !incognito;
+  document.getElementById('settings-incognito-note').hidden = !incognito;
+  document.getElementById('history-clear').disabled = incognito;
+  document.getElementById('download-note').textContent = incognito
+    ? 'シークレットモードではダウンロードの記録は残りません（ファイルは保存されます）。'
+    : '保存先は設定のダウンロードフォルダです。';
+  renderIfChanged('bookmarks', state.bookmarks, renderBookmarks);
+  renderIfChanged('downloads', state.downloads, renderDownloads);
+  updateDownloadIndicator(state.downloads);
+  renderIfChanged('history', state.history, renderHistory);
+  renderIfChanged('settings', state.settings, renderSettings);
+});
+
+// ---------- ウィンドウ操作 ----------
+document.getElementById('win-minimize').addEventListener('click', () => api.minimizeWindow());
+document.getElementById('win-maximize').addEventListener('click', () => api.toggleMaximizeWindow());
+document.getElementById('win-close').addEventListener('click', () => api.closeWindow());
+api.onMaximized((maximized) => {
+  document.body.classList.toggle('maximized', maximized);
+  document.getElementById('win-maximize').title = maximized ? '元のサイズに戻す' : '最大化';
+});
+
+// ---------- ナビゲーション ----------
+api.onState(renderTabs);
+api.onFocusAddress(() => {
+  address.focus();
+  address.select();
+});
+api.onFocusFind(() => {
+  findInput.focus();
+  findInput.select();
+});
+api.onFindResult(({ active, total }) => {
+  findCount.textContent = total > 0 ? `${active}/${total}` : (findInput.value ? '0件' : '');
+});
+
+document.getElementById('new-tab').addEventListener('click', () => api.createTab());
+document.getElementById('new-incognito').addEventListener('click', () => api.newIncognitoWindow());
+document.getElementById('home').addEventListener('click', () => api.home());
+backButton.addEventListener('click', () => api.back());
+forwardButton.addEventListener('click', () => api.forward());
+reloadButton.addEventListener('click', () => {
+  if (reloadButton.dataset.loading) api.stop();
+  else api.reload();
+});
+
+document.getElementById('address-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!address.value.trim()) return; // 空Enterでは遷移しない
+  addressDirty = false;
+  api.go(address.value);
+  address.blur();
+});
+address.addEventListener('input', () => { addressDirty = true; });
+address.addEventListener('focus', () => address.select());
+address.addEventListener('blur', () => {
+  addressDirty = false;
+  address.value = currentUrl; // 編集をやめたら現在のURLに戻す
+});
+address.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.stopPropagation();
+    addressDirty = false;
+    address.value = currentUrl;
+    address.blur();
+  }
+});
+
+// サイドバーの検索ピルは新しいタブで開く
+document.getElementById('sidebar-search').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = sidebarSearchInput.value.trim();
+  if (!text) return;
+  api.createTabWith(text);
+  sidebarSearchInput.value = '';
+  sidebarSearchInput.blur();
+});
+
+// トップバーの小さい検索ピルはページ内検索
+findInput.addEventListener('input', () => {
+  api.find(findInput.value, { forward: true, findNext: false });
+});
+document.getElementById('find-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  api.find(findInput.value, { forward: !event.shiftKey, findNext: true });
+});
+findInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && event.shiftKey) {
+    event.preventDefault();
+    api.find(findInput.value, { forward: false, findNext: true });
+  } else if (event.key === 'Escape') {
+    event.stopPropagation(); // パネルまで閉じない
+    findInput.value = '';
+    findCount.textContent = '';
+    api.findStop();
+    findInput.blur();
+  }
+});
+
+api.ready();

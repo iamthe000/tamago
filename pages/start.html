@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action https://duckduckgo.com https://www.google.com https://www.bing.com">
+<title>新しいタブ</title>
+<link rel="icon" href="/egg.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/start.css">
+</head>
+<body>
+  <svg width="72" height="88" viewBox="0 0 72 88" aria-hidden="true">
+    <path d="M36 3 C50 3 66 34 66 55 A30 30 0 1 1 6 55 C6 34 22 3 36 3 Z"
+          fill="#ffffff" stroke="#222" stroke-width="2"></path>
+    <circle cx="36" cy="56" r="15" fill="#f6c453" stroke="#222" stroke-width="1.5"></circle>
+    <!-- シークレットモードでは卵がサングラスを掛ける -->
+    <g id="sunglasses" hidden>
+      <path d="M4 38 L14 40 M68 38 L58 40" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+      <rect x="12" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+      <rect x="40" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+      <path d="M32 39 Q36 36 40 39" fill="none" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+      <path d="M16 38 L24 45 M44 38 L52 45" stroke="#f6df9a" stroke-width="2.4" stroke-linecap="round"></path>
+    </g>
+  </svg>
+  <h1>tamago</h1>
+  <p id="incognito-note" class="incognito-note" hidden>
+    シークレットモードです。履歴やCookieは残りません。
+  </p>
+  <form id="search" action="https://duckduckgo.com/" method="get">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <circle cx="11" cy="11" r="6.5"></circle>
+      <line x1="15.8" y1="15.8" x2="20.5" y2="20.5"></line>
+    </svg>
+    <input type="text" name="q" placeholder="検索" autofocus autocomplete="off">
+  </form>
+<script src="/start.js"></script>
+</body>
+</html>

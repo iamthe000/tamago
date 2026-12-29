@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'">
+<title>タイピングゲーム</title>
+<link rel="icon" href="/egg.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/internal.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="page-head">
+    <svg width="34" height="42" viewBox="0 0 72 88" aria-hidden="true">
+      <path d="M36 3 C50 3 66 34 66 55 A30 30 0 1 1 6 55 C6 34 22 3 36 3 Z"
+            fill="#ffffff" stroke="#222" stroke-width="3"></path>
+      <circle cx="36" cy="56" r="15" fill="#f6c453" stroke="#222" stroke-width="2.5"></circle>
+      <g id="head-sunglasses" hidden>
+        <path d="M4 38 L14 40 M68 38 L58 40" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+        <rect x="12" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+        <rect x="40" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+        <path d="M32 39 Q36 36 40 39" fill="none" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+        <path d="M16 38 L24 45 M44 38 L52 45" stroke="#f6df9a" stroke-width="2.4" stroke-linecap="round"></path>
+      </g>
+    </svg>
+    <h1>タイピングゲーム</h1>
+  </header>
+
+  <section class="card">
+    <div class="game-stats">
+      <span class="stat">残り <b id="stat-time">60</b> 秒</span>
+      <span class="stat">スコア <b id="stat-score">0</b></span>
+      <span class="stat">正打率 <b id="stat-accuracy">-</b></span>
+      <span class="stat">WPM <b id="stat-wpm">0</b></span>
+      <span class="stat" id="stat-best-wrap">ベスト <b id="stat-best">-</b></span>
+    </div>
+
+    <div class="track" aria-hidden="true">
+      <svg class="egg" id="egg" width="44" height="54" viewBox="0 0 72 88">
+        <path d="M36 3 C50 3 66 34 66 55 A30 30 0 1 1 6 55 C6 34 22 3 36 3 Z"
+              fill="#ffffff" stroke="#222" stroke-width="3"></path>
+        <circle cx="36" cy="56" r="15" fill="#f6c453" stroke="#222" stroke-width="2.5"></circle>
+        <circle cx="27" cy="38" r="2.6" fill="#222"></circle>
+        <circle cx="45" cy="38" r="2.6" fill="#222"></circle>
+        <g id="egg-sunglasses" hidden>
+          <path d="M4 38 L14 40 M68 38 L58 40" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+          <rect x="12" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+          <rect x="40" y="34" width="20" height="15" rx="6" fill="#222"></rect>
+          <path d="M32 39 Q36 36 40 39" fill="none" stroke="#222" stroke-width="3" stroke-linecap="round"></path>
+          <path d="M16 38 L24 45 M44 38 L52 45" stroke="#f6df9a" stroke-width="2.4" stroke-linecap="round"></path>
+        </g>
+      </svg>
+      <svg class="goal" width="30" height="46" viewBox="0 0 30 46" aria-hidden="true">
+        <line x1="4" y1="2" x2="4" y2="44" stroke="#222" stroke-width="2.5" stroke-linecap="round"></line>
+        <path d="M4 4 L27 10 L4 17 Z" fill="#f6c453" stroke="#222" stroke-width="1.8" stroke-linejoin="round"></path>
+      </svg>
+    </div>
+
+    <div class="word-box" id="word-box">
+      <div class="word-jp" id="word-jp">スペースキーかボタンでスタート</div>
+      <div class="word-romaji" id="word-romaji"></div>
+    </div>
+
+    <div class="game-center game-start">
+      <button class="pill-button primary" id="start-button" type="button">スタート</button>
+      <p class="note" id="game-note">日本語のお題をローマ字で打ってね。60秒で何文字打てるかな。卵は単語を打つたびに跳ねて進むよ。</p>
+      <div class="game-result" id="game-result" hidden></div>
+    </div>
+  </section>
+</div>
+<script src="/typing.js"></script>
+</body>
+</html>

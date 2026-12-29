@@ -1,0 +1,776 @@
+'use strict';
+// tamago:// の内部ページ。ホスト名でページを切り替える。
+// データは preload-internal.js が公開する tamagoAPI 経由で、
+// 設定パネルと同じストア（main.js側）を読み書きする。
+
+const route = (location.hostname || '').toLowerCase();
+const content = document.getElementById('content');
+const titleEl = document.getElementById('page-title');
+
+const TITLES = {
+  settings: '設定',
+  history: '履歴',
+  bookmarks: 'ブックマーク',
+  downloads: 'ダウンロード',
+  about: 'tamagoについて',
+  version: 'tamagoについて',
+  error: 'ページを開けませんでした',
+};
+
+const INTERNAL_LINKS = [
+  ['tamago://settings', '設定'],
+  ['tamago://history', '履歴'],
+  ['tamago://bookmarks', 'ブックマーク'],
+  ['tamago://downloads', 'ダウンロード'],
+  ['tamago://newtab', '新しいタブ'],
+  ['tamago://typing', 'タイピングゲーム'],
+  ['tamago://about', 'tamagoについて'],
+];
+
+let state = null;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function card() {
+  const node = el('section', 'card');
+  content.appendChild(node);
+  return node;
+}
+
+function trashIcon() {
+  const span = el('span');
+  span.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">'
+    + '<line x1="6" y1="6" x2="18" y2="18"></line><line x1="18" y1="6" x2="6" y2="18"></line></svg>';
+  return span.firstChild;
+}
+
+function formatDate(ts) {
+  const time = Number(ts);
+  if (!Number.isFinite(time) || time <= 0) return '';
+  const d = new Date(time);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatBytes(n) {
+  const bytes = Number(n);
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
+// 保存データの型が壊れていても描画で例外にならないよう文字列化する
+function text(value) {
+  return value === null || value === undefined ? '' : String(value);
+}
+
+function openUrl(url, event) {
+  window.tamagoAPI.open(url, Boolean(event && (event.ctrlKey || event.metaKey)));
+}
+
+// ---------- 一覧ページ共通 ----------
+// 履歴・ブックマーク・ダウンロードで共通の一覧描画。
+// 検索欄には data-preserve を付け、再描画時に値とフォーカスを復元する
+// （ダウンロード進捗等のデータ更新で入力が消えないように）。
+function renderListInto(holder, options) {
+  const searchRow = el('div', 'search-row');
+  const search = el('input');
+  search.type = 'search';
+  search.placeholder = options.searchPlaceholder;
+  search.autocomplete = 'off';
+  search.dataset.preserve = 'list-search';
+  searchRow.appendChild(search);
+  holder.appendChild(searchRow);
+  const list = el('ul', 'item-list');
+  holder.appendChild(list);
+
+  function draw() {
+    const query = search.value.trim().toLowerCase();
+    list.textContent = '';
+    const shown = options.items.filter((item) => !query
+      || text(item.title).toLowerCase().includes(query)
+      || text(item.url || item.filename).toLowerCase().includes(query));
+    if (shown.length === 0) {
+      list.appendChild(el('li', 'empty', query ? '見つかりませんでした' : options.emptyText));
+      return;
+    }
+    for (const item of shown) {
+      const li = el('li');
+      const main = el('div', 'item-main');
+      main.append(
+        el('div', 'item-title', text(item.title || item.filename || item.url)),
+        el('div', 'item-url', text(item.url)),
+      );
+      if (options.itemMeta) {
+        const meta = options.itemMeta(item);
+        if (meta) main.appendChild(meta);
+      }
+      if (item.url) {
+        main.style.cursor = 'pointer';
+        main.title = 'クリックで開く（Ctrl+クリックで新しいタブ）';
+        main.addEventListener('click', (event) => {
+          // 中のボタン（ファイルを開く／キャンセル等）のクリックで
+          // ダウンロード元URLへ遷移しないようにする
+          if (event.target.closest('button')) return;
+          openUrl(item.url, event);
+        });
+      }
+      li.appendChild(main);
+      const dateText = formatDate(item.visitedAt || item.createdAt || item.startedAt);
+      if (dateText) li.appendChild(el('span', 'item-meta', dateText));
+      if (options.onRemove) {
+        const button = el('button', 'icon-button');
+        button.type = 'button';
+        button.title = '削除';
+        button.setAttribute('aria-label', '削除');
+        button.appendChild(trashIcon());
+        button.addEventListener('click', () => options.onRemove(item));
+        li.appendChild(button);
+      }
+      list.appendChild(li);
+    }
+  }
+  search.addEventListener('input', draw);
+  draw();
+}
+
+function renderListPage(options) {
+  content.textContent = '';
+  const box = card();
+  if (options.note) box.appendChild(el('p', 'note', options.note));
+  if (options.actions) {
+    const row = el('div', 'actions-row');
+    for (const action of options.actions) row.appendChild(action);
+    box.appendChild(row);
+  }
+  renderListInto(box, options);
+}
+
+// ---------- 設定 ----------
+const THEME_PRESETS = [
+  ['tamago', '#f6df9a', '#8a7d4f', '#fbeec0'],
+  ['まっちゃ', '#d9ecd2', '#5f7d5a', '#e6f3df'],
+  ['さくら', '#f7dbe4', '#9a6a7d', '#fbe9f0'],
+  ['そら', '#d3e4f5', '#5a7191', '#e3eefb'],
+  ['よる', '#3c3a4a', '#55506e', '#d8d2ec'],
+];
+
+let settingsTimer = null;
+let pendingSettings = {};
+function flushSettings() {
+  if (settingsTimer) {
+    clearTimeout(settingsTimer);
+    settingsTimer = null;
+  }
+  if (Object.keys(pendingSettings).length === 0) return;
+  const toSend = pendingSettings;
+  pendingSettings = {};
+  window.tamagoAPI.updateSettings(toSend);
+}
+function updateSettings(partial) {
+  // スライダー等で連続送信にならないよう少し間引く（パネルと同じ考え方）。
+  // 間引き中に別の項目が変わっても取りこぼさないよう溜めて送る。
+  Object.assign(state.settings, partial);
+  Object.assign(pendingSettings, partial);
+  if (settingsTimer) clearTimeout(settingsTimer);
+  settingsTimer = setTimeout(flushSettings, 120);
+}
+function updateSettingsNow(partial) {
+  // 保留中の間引き分も一緒に送る。プリセット適用時に、保留していた
+  // 旧色が後から届いて1色だけ上書きする競合を防ぐ（partial が勝つ）。
+  Object.assign(state.settings, partial);
+  Object.assign(pendingSettings, partial);
+  flushSettings();
+}
+// 間引き中にタブを閉じる・遷移しても最後の変更を取りこぼさない
+window.addEventListener('pagehide', flushSettings);
+
+function choiceRow(name, options, current, onChange) {
+  const row = el('div', 'choice-row');
+  for (const [value, label] of options) {
+    const wrap = el('label');
+    const radio = el('input');
+    radio.type = 'radio';
+    radio.name = name;
+    radio.value = value;
+    radio.checked = value === current;
+    radio.addEventListener('change', () => onChange(value));
+    wrap.append(radio, el('span', '', label));
+    row.appendChild(wrap);
+  }
+  return row;
+}
+
+function rangeRow(label, value, min, max, step, format, onChange) {
+  const row = el('div', 'setting-row');
+  row.appendChild(el('label', '', label));
+  const input = el('input');
+  input.type = 'range';
+  input.min = min;
+  input.max = max;
+  input.step = step;
+  input.value = value;
+  const valueEl = el('span', 'setting-value', format(value));
+  input.addEventListener('input', () => {
+    valueEl.textContent = format(Number(input.value));
+    onChange(Number(input.value));
+  });
+  input.addEventListener('change', flushSettings);
+  row.append(input, valueEl);
+  return row;
+}
+
+function colorRow(label, value, onChange) {
+  const row = el('div', 'setting-row');
+  row.appendChild(el('label', '', label));
+  const input = el('input');
+  input.type = 'color';
+  input.value = value;
+  input.addEventListener('input', () => onChange(input.value));
+  input.addEventListener('change', flushSettings);
+  row.appendChild(input);
+  return row;
+}
+
+function textInput(value, placeholder, onChange) {
+  const input = el('input', 'setting-text');
+  input.type = 'text';
+  input.value = value || '';
+  input.placeholder = placeholder;
+  input.spellcheck = false;
+  input.autocomplete = 'off';
+  input.addEventListener('change', () => {
+    input.value = input.value.trim();
+    onChange(input.value);
+  });
+  return input;
+}
+
+function renderSettings() {
+  const s = state.settings;
+  content.textContent = '';
+  const box = card();
+
+  box.appendChild(el('h2', '', 'テーマ'));
+  const presets = el('div', 'choice-row');
+  for (const [name, bg, topbar, active] of THEME_PRESETS) {
+    const button = el('button', 'pill-button');
+    button.type = 'button';
+    const swatch = el('span', 'swatch');
+    swatch.style.background = bg;
+    button.append(swatch, el('span', '', name));
+    button.addEventListener('click', () => {
+      updateSettingsNow({ bgColor: bg, topbarColor: topbar, activeTabColor: active });
+      renderSettings();
+    });
+    presets.appendChild(button);
+  }
+  box.appendChild(presets);
+  box.appendChild(colorRow('背景色', s.bgColor, (v) => updateSettings({ bgColor: v })));
+  box.appendChild(colorRow('上のバーの色', s.topbarColor, (v) => updateSettings({ topbarColor: v })));
+  box.appendChild(colorRow('選択中タブの色', s.activeTabColor, (v) => updateSettings({ activeTabColor: v })));
+
+  box.appendChild(el('h2', '', 'サイズ'));
+  box.appendChild(rangeRow('サイドバーの幅', s.sidebarWidth, 160, 320, 4,
+    (v) => `${v}px`, (v) => updateSettings({ sidebarWidth: v })));
+  box.appendChild(rangeRow('タブの高さ', s.tabHeight, 28, 48, 1,
+    (v) => `${v}px`, (v) => updateSettings({ tabHeight: v })));
+  box.appendChild(rangeRow('タブの文字', s.tabFontSize, 11, 16, 1,
+    (v) => `${v}px`, (v) => updateSettings({ tabFontSize: v })));
+
+  box.appendChild(el('h2', '', '検索エンジン'));
+  box.appendChild(choiceRow('search-engine',
+    [['duckduckgo', 'DuckDuckGo'], ['google', 'Google'], ['bing', 'Bing']],
+    s.searchEngine, (v) => updateSettingsNow({ searchEngine: v })));
+
+  box.appendChild(el('h2', '', '起動時'));
+  box.appendChild(choiceRow('startup-mode',
+    [['restore', '前回のタブ'], ['start', 'スタートページ'], ['url', '指定ページ']],
+    s.startupMode, (v) => { updateSettingsNow({ startupMode: v }); renderSettings(); }));
+  const startupUrl = textInput(s.startupUrl, '起動時に開くURL',
+    (v) => updateSettingsNow({ startupUrl: v }));
+  startupUrl.disabled = s.startupMode !== 'url';
+  box.appendChild(startupUrl);
+  box.appendChild(textInput(s.homeUrl, 'ホームボタンで開くURL（空ならスタートページ）',
+    (v) => updateSettingsNow({ homeUrl: v })));
+
+  box.appendChild(el('h2', '', 'タブ休止'));
+  box.appendChild(rangeRow('使っていないタブを休ませる', s.tabSleepMinutes, 0, 120, 5,
+    (v) => (v === 0 ? '無効' : `${v}分`), (v) => updateSettings({ tabSleepMinutes: v })));
+  box.appendChild(el('p', 'note',
+    '休んだタブは中身を捨ててメモリを空け、開いたときに読み直します。0分で無効。音が鳴っているタブは休ませません。'));
+
+  box.appendChild(el('h2', '', '最大化'));
+  box.appendChild(rangeRow('最大化時の下の余白', s.maximizeBottomMargin, 0, 120, 2,
+    (v) => `${v}px`, (v) => updateSettings({ maximizeBottomMargin: v })));
+  box.appendChild(el('p', 'note',
+    'タスクバーまで覆ってしまう環境（WSLgなど）でだけ効きます。'));
+
+  box.appendChild(el('h2', '', 'ダウンロード'));
+  box.appendChild(el('p', 'note', s.downloadDir
+    ? `保存先: ${s.downloadDir}`
+    : '保存先: ダウンロードフォルダ'));
+  const pick = el('button', 'pill-button', 'フォルダを選ぶ');
+  pick.type = 'button';
+  pick.addEventListener('click', async () => {
+    try {
+      const dir = await window.tamagoAPI.pickDownloadDir();
+      if (!dir) return; // キャンセル時は再描画しない
+      state = await window.tamagoAPI.getState();
+      renderSettings();
+    } catch {
+      // 失敗しても表示はそのまま
+    }
+  });
+  box.appendChild(pick);
+  const clearDir = el('button', 'pill-button', '既定に戻す');
+  clearDir.type = 'button';
+  clearDir.addEventListener('click', async () => {
+    window.tamagoAPI.clearDownloadDir();
+    state = await window.tamagoAPI.getState();
+    renderSettings();
+  });
+  box.appendChild(clearDir);
+  const askRow = el('label', 'check-row');
+  const ask = el('input');
+  ask.type = 'checkbox';
+  ask.checked = Boolean(s.downloadAskFilename);
+  ask.addEventListener('change', () => updateSettingsNow({ downloadAskFilename: ask.checked }));
+  askRow.append(ask, el('span', '', 'ダウンロード時にファイル名を設定できるようにする'));
+  box.appendChild(askRow);
+  box.appendChild(el('p', 'note',
+    'オンにすると、ダウンロード前にダイアログが出てファイル名を編集できます（保存先フォルダの変更も可）。オフなら確認なしで保存します。'));
+
+  box.appendChild(el('h2', '', 'ページ'));
+  box.appendChild(rangeRow('ズーム', Math.round(s.defaultZoom * 100), 50, 200, 10,
+    (v) => `${v}%`, (v) => updateSettings({ defaultZoom: v / 100 })));
+  box.appendChild(rangeRow('文字サイズ', s.fontSize, 12, 20, 1,
+    (v) => `${v}px`, (v) => updateSettings({ fontSize: v })));
+  box.appendChild(el('p', 'note',
+    '文字サイズは新しく開くタブから効きます。設定はすぐに保存され、シークレットウィンドウと共通です（履歴は残りません）。'));
+
+  box.appendChild(el('h2', '', '初期化'));
+  const reset = el('button', 'pill-button', '設定を初期化する');
+  reset.type = 'button';
+  reset.addEventListener('click', async () => {
+    if (settingsTimer) {
+      clearTimeout(settingsTimer);
+      settingsTimer = null;
+      pendingSettings = {};
+    }
+    try {
+      const done = await window.tamagoAPI.resetSettings();
+      if (!done) return; // キャンセル時は再描画しない
+      state = await window.tamagoAPI.getState();
+      renderSettings();
+    } catch {
+      // 失敗しても表示はそのまま
+    }
+  });
+  box.appendChild(reset);
+  box.appendChild(el('p', 'note',
+    'テーマ・サイズ・検索エンジン・タブ休止・余白・ダウンロード先・ズームなどをすべて既定値に戻します。ブックマーク・履歴・ダウンロード記録・開いているタブは消えません。'));
+}
+
+// ---------- 各ページ ----------
+function renderHistory() {
+  if (state.incognito) {
+    content.textContent = '';
+    const box = card();
+    box.appendChild(el('p', 'note', 'シークレットモードでは履歴を記録しません。'));
+    return;
+  }
+  const clear = el('button', 'pill-button', '履歴をすべて消す');
+  clear.type = 'button';
+  clear.addEventListener('click', () => {
+    if (window.confirm('履歴をすべて消しますか？')) window.tamagoAPI.clearHistory();
+  });
+  renderListPage({
+    items: state.history,
+    searchPlaceholder: '履歴を検索',
+    emptyText: '履歴はまだありません',
+    actions: [clear],
+    onRemove: (item) => window.tamagoAPI.removeHistory(item.id),
+  });
+}
+
+function renderBookmarks() {
+  content.textContent = '';
+  const box = card();
+  if (state.incognito) {
+    box.appendChild(el('p', 'note',
+      'ブックマークは通常ウィンドウと共通で、追加・削除はそのまま保存されます。'));
+  }
+  const form = el('form', 'add-form');
+  const titleInput = el('input');
+  titleInput.type = 'text';
+  titleInput.placeholder = '名前（空ならURL）';
+  titleInput.autocomplete = 'off';
+  titleInput.dataset.preserve = 'bookmark-title';
+  const urlInput = el('input');
+  urlInput.type = 'text';
+  urlInput.placeholder = 'URL（https://…、tamago://…、単語なら検索）';
+  urlInput.autocomplete = 'off';
+  urlInput.spellcheck = false;
+  urlInput.dataset.preserve = 'bookmark-url';
+  const add = el('button', 'pill-button primary', '追加');
+  add.type = 'submit';
+  form.append(titleInput, urlInput, add);
+  const message = el('p', 'note');
+  message.hidden = true;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const url = urlInput.value.trim();
+    if (!url) return;
+    let result = null;
+    try {
+      result = await window.tamagoAPI.addBookmark(titleInput.value.trim(), url);
+    } catch {
+      result = null;
+    }
+    if (result && result.ok) {
+      titleInput.value = '';
+      urlInput.value = '';
+      message.hidden = true;
+    } else {
+      // 失敗したら入力は残して理由を出す（無言で消えないように）
+      message.textContent = result && result.reason === 'duplicate'
+        ? 'そのURLはすでにブックマークされています。'
+        : 'そのURLは追加できませんでした。';
+      message.hidden = false;
+    }
+  });
+  box.append(form, message);
+  renderListInto(box, {
+    items: state.bookmarks,
+    searchPlaceholder: 'ブックマークを検索',
+    emptyText: 'ブックマークはまだありません',
+    onRemove: (item) => window.tamagoAPI.removeBookmark(item.id),
+  });
+}
+
+const DOWNLOAD_STATES = {
+  progressing: 'ダウンロード中',
+  completed: '完了',
+  cancelled: 'キャンセル',
+  interrupted: '中断',
+};
+
+function renderDownloads() {
+  const clear = el('button', 'pill-button', '完了したものを消す');
+  clear.type = 'button';
+  clear.addEventListener('click', () => window.tamagoAPI.clearFinishedDownloads());
+  renderListPage({
+    items: state.downloads.map((d) => ({ ...d, title: d.filename })),
+    searchPlaceholder: 'ダウンロードを検索',
+    emptyText: 'ダウンロードはまだありません',
+    note: state.incognito ? 'シークレットモードではダウンロード記録は残りません（ファイル自体は保存されます）。' : '',
+    actions: [clear],
+    itemMeta: (item) => {
+      const holder = el('div');
+      const label = item.state === 'interrupted' && !item.finished
+        ? '中断中'
+        : (Object.hasOwn(DOWNLOAD_STATES, item.state)
+          ? DOWNLOAD_STATES[item.state]
+          : text(item.state));
+      const size = item.total
+        ? `${formatBytes(item.received)} / ${formatBytes(item.total)}`
+        : formatBytes(item.received);
+      holder.appendChild(el('div', 'item-url', `${label}　${size}`));
+      if (!item.finished && item.total) {
+        const bar = el('div', 'progress');
+        const fill = el('div');
+        fill.style.width = `${Math.min(100, Math.round((item.received / item.total) * 100))}%`;
+        bar.appendChild(fill);
+        holder.appendChild(bar);
+      }
+      const buttons = el('div');
+      buttons.style.marginTop = '6px';
+      buttons.style.display = 'flex';
+      buttons.style.gap = '8px';
+      if (item.state === 'completed') {
+        const openFile = el('button', 'pill-button', 'ファイルを開く');
+        openFile.type = 'button';
+        openFile.addEventListener('click', () => window.tamagoAPI.openDownloadFile(item.id));
+        const openFolder = el('button', 'pill-button', 'フォルダを開く');
+        openFolder.type = 'button';
+        openFolder.addEventListener('click', () => window.tamagoAPI.openDownloadFolder(item.id));
+        buttons.append(openFile, openFolder);
+      }
+      if (!item.finished) {
+        const cancel = el('button', 'pill-button', 'キャンセル');
+        cancel.type = 'button';
+        cancel.addEventListener('click', () => window.tamagoAPI.cancelDownload(item.id));
+        buttons.appendChild(cancel);
+      }
+      if (buttons.childNodes.length > 0) holder.appendChild(buttons);
+      return holder;
+    },
+  });
+}
+
+function renderAbout() {
+  content.textContent = '';
+  const box = card();
+  const versions = state.versions || {};
+  const table = el('table', 'versions');
+  const rows = [
+    ['tamago', versions.tamago || ''],
+    ['Electron', versions.electron || ''],
+    ['Chromium', versions.chrome || ''],
+    ['Node.js', versions.node || ''],
+  ];
+  for (const [name, value] of rows) {
+    const tr = el('tr');
+    tr.append(el('td', '', name), el('td', '', value));
+    table.appendChild(tr);
+  }
+  box.appendChild(table);
+  box.appendChild(el('p', 'note', '縦タブのシンプルなブラウザ。卵色の背景に、白い角丸パネルとピル型の縦タブ。'));
+  const passkey = state.passkey || {};
+  box.appendChild(el('h2', '', 'パスキー（WebAuthn）'));
+  const passkeyTable = el('table', 'versions');
+  for (const [name, value] of [
+    ['プラットフォーム', passkey.platform || ''],
+    ['対応状況', passkey.status || ''],
+  ]) {
+    const tr = el('tr');
+    tr.append(el('td', '', name), el('td', '', value));
+    passkeyTable.appendChild(tr);
+  }
+  box.appendChild(passkeyTable);
+  if (passkey.detail) box.appendChild(el('p', 'note', passkey.detail));
+  if (passkey.testUrl) {
+    const row = el('div');
+    const testButton = el('button', 'pill-button', 'パスキーのテストページを開く');
+    testButton.type = 'button';
+    testButton.addEventListener('click', (event) => openUrl(passkey.testUrl, event));
+    row.appendChild(testButton);
+    box.appendChild(row);
+    box.appendChild(el('p', 'note', '外部のテストページ（webauthn.io）です。クリックしたときだけ開きます。'));
+  }
+  box.appendChild(el('h2', '', '内部ページ'));
+  box.appendChild(internalLinkList());
+}
+
+function internalLinkList() {
+  const list = el('ul', 'link-list');
+  for (const [url, label] of INTERNAL_LINKS) {
+    const li = el('li');
+    const link = el('a');
+    link.href = url;
+    const code = el('code', '', url);
+    link.appendChild(code);
+    li.append(link, el('span', '', label));
+    list.appendChild(li);
+  }
+  return list;
+}
+
+function renderError() {
+  content.textContent = '';
+  const params = new URLSearchParams(location.search);
+  const failedUrl = params.get('url') || '';
+  const code = params.get('code') || '';
+  const box = card();
+  box.appendChild(el('p', 'note',
+    'ネットワークに繋がっていないか、アドレスが違うかもしれません。'
+    + (/^-?\d+$/.test(code) ? `（エラーコード: ${code}）` : '')));
+  if (failedUrl) {
+    const urlLine = el('p');
+    urlLine.appendChild(el('code', '', failedUrl));
+    box.appendChild(urlLine);
+  }
+  const row = el('div');
+  row.style.display = 'flex';
+  row.style.gap = '10px';
+  row.style.flexWrap = 'wrap';
+  if (failedUrl) {
+    const retry = el('button', 'pill-button primary', 'もう一度読み込む');
+    retry.type = 'button';
+    retry.addEventListener('click', () => openUrl(failedUrl, null));
+    row.appendChild(retry);
+  }
+  const game = el('button', 'pill-button', 'タイピングゲームで遊ぶ');
+  game.type = 'button';
+  game.addEventListener('click', () => openUrl('tamago://typing', null));
+  row.appendChild(game);
+  box.appendChild(row);
+  box.appendChild(el('p', 'note', '待っている間に、卵とタイピングの練習でもどうぞ。'));
+}
+
+function renderUnknown() {
+  content.textContent = '';
+  const box = card();
+  box.appendChild(el('p', 'note',
+    `tamago://${route} というページはありません。使える内部ページはこちらです。`));
+  box.appendChild(internalLinkList());
+}
+
+// シェルのテーマ色を内部ページの背景にも反映する。
+// シークレットではテーマより暗い色調を優先する。
+function applyTheme() {
+  const bg = state.incognito
+    ? '#4a4230'
+    : (/^#[0-9a-f]{6}$/i.test(state.settings.bgColor || '') ? state.settings.bgColor : '#fffdf4');
+  const r = parseInt(bg.slice(1, 3), 16);
+  const g = parseInt(bg.slice(3, 5), 16);
+  const b = parseInt(bg.slice(5, 7), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  document.documentElement.style.setProperty('--tamago-bg', bg);
+  document.documentElement.style.setProperty('--tamago-text', luminance < 0.5 ? '#f5f0dd' : '#333');
+}
+
+function render() {
+  if (!state) {
+    renderInitError();
+    return;
+  }
+  applyTheme();
+  document.getElementById('head-sunglasses').hidden = !state.incognito;
+  const title = Object.hasOwn(TITLES, route) ? TITLES[route] : 'tamago';
+  titleEl.textContent = title;
+  document.title = title;
+  if (route === 'settings') renderSettings();
+  else if (route === 'history') renderHistory();
+  else if (route === 'bookmarks') renderBookmarks();
+  else if (route === 'downloads') renderDownloads();
+  else if (route === 'about' || route === 'version') renderAbout();
+  else if (route === 'error') renderError();
+  else renderUnknown();
+}
+
+function renderInitError() {
+  content.textContent = '';
+  const box = card();
+  box.appendChild(el('p', 'note', 'ページの読み込みに失敗しました。再読み込みしてみてください。'));
+  const button = el('button', 'pill-button primary', '再読み込み');
+  button.type = 'button';
+  button.addEventListener('click', () => location.reload());
+  box.appendChild(button);
+}
+
+// 再描画で検索語・フォーム入力・フォーカス・スクロールが消えないよう保持する
+function captureInputs() {
+  const saved = new Map();
+  for (const input of content.querySelectorAll('[data-preserve]')) {
+    saved.set(input.dataset.preserve, {
+      value: input.value,
+      focused: document.activeElement === input,
+      selectionStart: input.selectionStart,
+      selectionEnd: input.selectionEnd,
+    });
+  }
+  return { saved, scrollY: window.scrollY };
+}
+
+function restoreInputs(captured) {
+  for (const input of content.querySelectorAll('[data-preserve]')) {
+    const entry = captured.saved.get(input.dataset.preserve);
+    if (!entry) continue;
+    if (input.value !== entry.value) {
+      input.value = entry.value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (entry.focused) {
+      input.focus();
+      try {
+        input.setSelectionRange(entry.selectionStart, entry.selectionEnd);
+      } catch {
+        // search入力等で選択範囲を戻せなくてもよい
+      }
+    }
+  }
+  window.scrollTo(0, captured.scrollY);
+}
+
+// このページの表示に関係するデータだけを取り出す。
+// ダウンロード進捗のような無関係な更新で一覧を作り直さないため。
+function relevantSlice(s) {
+  if (!s) return '';
+  const slice = { incognito: s.incognito };
+  if (route === 'settings') slice.settings = s.settings;
+  else if (route === 'history') slice.history = s.history;
+  else if (route === 'bookmarks') slice.bookmarks = s.bookmarks;
+  else if (route === 'downloads') slice.downloads = s.downloads;
+  else if (route === 'about' || route === 'version') {
+    slice.versions = s.versions;
+    slice.passkey = s.passkey;
+  }
+  return JSON.stringify(slice);
+}
+
+let lastSlice = null;
+function handleData(next) {
+  if (!next) return;
+  const slice = relevantSlice(next);
+  const changed = slice !== lastSlice;
+  state = next;
+  if (!changed) {
+    applyTheme();
+    return;
+  }
+  // 設定ページで入力中（スライダー操作中含む）は再描画で上書きしない。
+  // フォーカスが外れた後の更新で表示が追いつく。
+  const active = document.activeElement;
+  if (route === 'settings' && active && content.contains(active)
+    && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) {
+    applyTheme();
+    return;
+  }
+  lastSlice = slice;
+  const captured = captureInputs();
+  try {
+    render();
+  } catch {
+    renderInitError();
+    return;
+  }
+  restoreInputs(captured);
+}
+
+async function init() {
+  if (!window.tamagoAPI) {
+    content.textContent = '';
+    card().appendChild(el('p', 'note', 'このページは tamago の中でのみ開けます。'));
+    return;
+  }
+  // 設定ページで入力中に見送った再描画を、フォーカスが外れたら追いつかせる
+  content.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (state && relevantSlice(state) !== lastSlice) handleData(state);
+    }, 0);
+  });
+  // 取得と購読の間に更新を取りこぼさないよう、先に購読する
+  let received = false;
+  window.tamagoAPI.onData((next) => {
+    received = true;
+    handleData(next);
+  });
+  let initial = null;
+  try {
+    initial = await window.tamagoAPI.getState();
+  } catch {
+    if (!received) renderInitError();
+    return;
+  }
+  if (!initial) {
+    if (!received) renderInitError();
+    return;
+  }
+  if (!received) handleData(initial);
+}
+
+init();
