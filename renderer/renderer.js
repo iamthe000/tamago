@@ -47,8 +47,155 @@ api.onMode((mode) => {
 });
 
 // ---------- タブ ----------
+// ドラッグによる並び替え。少し動かしたらドラッグ開始で、クリック
+// （タブ切り替え）・右クリックメニュー・中クリック・×ボタンとは競合しない。
+// ドラッグ中は対象タブが浮いてポインターに追従し、挿入位置の分だけ
+// 他のタブがずれて隙間が分かる。並び順はドロップ時にmainへ送る。
+const tabScroll = document.getElementById('tab-scroll');
+let tabDrag = null; // ドラッグ中（開始前含む）の状態
+let pendingTabState = null; // ドラッグ中に届いた描画を後回しにする
+let suppressTabClickUntil = 0;
+
+function tabDragSlot() {
+  const first = tabList.querySelector('.tab');
+  if (!first) return 44;
+  const margin = parseFloat(getComputedStyle(first).marginBottom) || 0;
+  return first.offsetHeight + margin;
+}
+
+function updateTabDrag() {
+  if (!tabDrag || !tabDrag.active) return;
+  const dy = tabDrag.lastY - tabDrag.startY
+    + (tabScroll.scrollTop - tabDrag.startScrollTop);
+  tabDrag.el.style.transform = `translateY(${dy}px)`;
+  const target = Math.max(0, Math.min(
+    tabDrag.els.length - 1,
+    tabDrag.fromIndex + Math.round(dy / tabDrag.slot),
+  ));
+  tabDrag.targetIndex = target;
+  tabDrag.els.forEach((el, index) => {
+    if (el === tabDrag.el) return;
+    let shift = 0;
+    if (tabDrag.fromIndex < target && index > tabDrag.fromIndex && index <= target) {
+      shift = -tabDrag.slot;
+    } else if (tabDrag.fromIndex > target && index < tabDrag.fromIndex && index >= target) {
+      shift = tabDrag.slot;
+    }
+    el.style.transform = shift ? `translateY(${shift}px)` : '';
+  });
+}
+
+function autoScrollTabDrag() {
+  if (!tabDrag || !tabDrag.active) return;
+  const rect = tabScroll.getBoundingClientRect();
+  const edge = 36;
+  let delta = 0;
+  if (tabDrag.lastY < rect.top + edge) delta = -Math.ceil((rect.top + edge - tabDrag.lastY) / 3);
+  else if (tabDrag.lastY > rect.bottom - edge) delta = Math.ceil((tabDrag.lastY - (rect.bottom - edge)) / 3);
+  if (delta) {
+    tabScroll.scrollTop += delta;
+    updateTabDrag();
+  }
+}
+
+function finishTabDrag(commit) {
+  const drag = tabDrag;
+  if (!drag) return;
+  tabDrag = null;
+  if (drag.scrollTimer) clearInterval(drag.scrollTimer);
+  document.removeEventListener('keydown', onTabDragKey, true);
+  if (!drag.active) return;
+  suppressTabClickUntil = Date.now() + 250;
+  const reordered = commit && drag.targetIndex !== drag.fromIndex;
+  if (reordered) {
+    // mainからの再描画が届く前に見た目が戻らないよう、DOMも先に並び替える
+    const reference = drag.els[drag.targetIndex + (drag.targetIndex > drag.fromIndex ? 1 : 0)] || null;
+    tabList.insertBefore(drag.el, reference);
+    api.reorderTab(drag.tabId, drag.targetIndex);
+  }
+  for (const el of drag.els) el.style.transform = '';
+  drag.el.classList.remove('dragging');
+  document.body.classList.remove('tab-dragging');
+  // 並び替えた場合はmainが新しい順で送り直すので、古い保留分は捨てる
+  const pending = pendingTabState;
+  pendingTabState = null;
+  if (pending && !reordered) renderTabs(pending);
+}
+
+function onTabDragKey(event) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    finishTabDrag(false);
+  }
+}
+
+function startTabDrag(event, tabId, el) {
+  if (event.button !== 0 || event.target.closest('button')) return;
+  if (tabList.querySelectorAll('.tab').length < 2) return;
+  const drag = {
+    tabId,
+    el,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastY: event.clientY,
+    startScrollTop: tabScroll.scrollTop,
+    active: false,
+    els: [],
+    fromIndex: 0,
+    targetIndex: 0,
+    slot: 44,
+    scrollTimer: null,
+  };
+  tabDrag = drag;
+  try { el.setPointerCapture(event.pointerId); } catch { /* 掴めなくても続行 */ }
+
+  const onMove = (moveEvent) => {
+    if (tabDrag !== drag || moveEvent.pointerId !== drag.pointerId) return;
+    drag.lastY = moveEvent.clientY;
+    if (!drag.active) {
+      if (Math.hypot(moveEvent.clientX - drag.startX, moveEvent.clientY - drag.startY) < 5) return;
+      drag.active = true;
+      drag.els = [...tabList.querySelectorAll('.tab')];
+      drag.fromIndex = drag.els.indexOf(el);
+      drag.targetIndex = drag.fromIndex;
+      drag.slot = tabDragSlot();
+      el.classList.add('dragging');
+      document.body.classList.add('tab-dragging');
+      document.addEventListener('keydown', onTabDragKey, true);
+      drag.scrollTimer = setInterval(autoScrollTabDrag, 16);
+    }
+    moveEvent.preventDefault();
+    updateTabDrag();
+  };
+  const onUp = (upEvent) => {
+    if (upEvent.pointerId !== drag.pointerId) return;
+    cleanup();
+    finishTabDrag(true);
+  };
+  const onCancel = (cancelEvent) => {
+    if (cancelEvent.pointerId !== drag.pointerId) return;
+    cleanup();
+    finishTabDrag(false);
+  };
+  const cleanup = () => {
+    el.removeEventListener('pointermove', onMove);
+    el.removeEventListener('pointerup', onUp);
+    el.removeEventListener('pointercancel', onCancel);
+  };
+  el.addEventListener('pointermove', onMove);
+  el.addEventListener('pointerup', onUp);
+  el.addEventListener('pointercancel', onCancel);
+}
+
 let knownTabIds = null; // 初回描画では弾ませず、後から増えたタブだけ弾ませる
 function renderTabs(state) {
+  // ドラッグ中に描き直すと掴んでいる要素が消えるので、終わるまで保留する
+  if (tabDrag && tabDrag.active) {
+    pendingTabState = state;
+    return;
+  }
   tabList.replaceChildren();
   for (const tab of state.tabs) {
     const el = document.createElement('div');
@@ -103,7 +250,11 @@ function renderTabs(state) {
 
     el.append(icon, title, close);
     el.dataset.tabId = String(tab.id);
-    el.addEventListener('click', () => api.activateTab(tab.id));
+    el.addEventListener('pointerdown', (event) => startTabDrag(event, tab.id, el));
+    el.addEventListener('click', () => {
+      if (Date.now() < suppressTabClickUntil) return; // ドラッグ直後のクリックは無視
+      api.activateTab(tab.id);
+    });
     el.addEventListener('contextmenu', (event) => {
       event.preventDefault();
       openTabMenu(tab.id, event.clientX, event.clientY);

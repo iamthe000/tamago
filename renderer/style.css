@@ -197,8 +197,21 @@ body.maximized #win-maximize .icon-maximize { display: none; }
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
+  user-select: none;
+  -webkit-user-drag: none;
+  touch-action: none; /* 縦ドラッグをブラウザのスクロールに取られない */
 }
 .tab:hover { background: #fff8dd; }
+/* ドラッグ並び替え中は対象タブが浮いて追従する */
+body.tab-dragging { cursor: grabbing; }
+body.tab-dragging .tab { cursor: grabbing; }
+.tab.dragging {
+  position: relative;
+  z-index: 5;
+  opacity: 0.97;
+  border-style: solid;
+  box-shadow: 0 6px 16px rgba(90, 74, 20, 0.28);
+}
 .tab.active { background: var(--active-tab); color: var(--active-tab-ink, inherit); font-weight: 600; }
 /* 休止タブは薄く、破線枠で区別する */
 .tab.sleeping { opacity: 0.55; border-style: dashed; }
@@ -1121,6 +1134,8 @@ body.startup-anim #content { position: relative; z-index: 1; }
 body.animations .tab-new { animation: tab-pop 200ms cubic-bezier(0.34, 1.56, 0.64, 1); }
 body.animations .tab { transition: background-color 140ms ease, transform 140ms ease; }
 body.animations .tab:active { transform: scale(0.97); }
+/* 掴んでいるタブはポインターに遅れず追従させる（他のタブのずれは滑らかに） */
+body.animations .tab.dragging { transition: none; }
 body.animations #tab-menu:not([hidden]) {
   animation: pop-in 160ms cubic-bezier(0.34, 1.4, 0.64, 1);
   transform-origin: top left;
