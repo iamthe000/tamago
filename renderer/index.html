@@ -225,6 +225,13 @@
           <p class="panel-note">文字サイズは新しく開くタブから効きます。設定はすぐに保存され、シークレットウィンドウと共通です（履歴は残りません）。</p>
           <p class="panel-note" id="settings-incognito-note" hidden>シークレットでは見た目は暗いままですが、テーマの変更は通常ウィンドウ側に保存・反映されます。</p>
 
+          <h3>アドレスバー</h3>
+          <label class="check-row">
+            <input id="setting-address-suggest" type="checkbox">
+            <span>URL入力の補完候補を表示する</span>
+          </label>
+          <p class="panel-note">履歴とブックマークから候補を出します。シークレットウィンドウでは履歴候補は出しません。オフにすると候補は一切出ません。</p>
+
           <h3>アップデート</h3>
           <label class="check-row">
             <input id="setting-auto-update" type="checkbox">
@@ -281,6 +288,7 @@
 
         <form id="address-form">
           <input id="address" type="text" placeholder="URLを入力、または検索" spellcheck="false" autocomplete="off">
+          <div id="address-suggest" role="listbox" hidden></div>
         </form>
 
         <form id="find-form" title="ページ内検索 (Ctrl+F)">
@@ -359,6 +367,7 @@
 
   <div id="tab-menu" hidden role="menu" aria-label="タブメニュー"></div>
 
+  <script src="address-suggest.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

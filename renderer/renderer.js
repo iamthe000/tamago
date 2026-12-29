@@ -701,6 +701,7 @@ const settingEls = {
   downloadDirLabel: document.getElementById('setting-download-dir-label'),
   downloadAskFilename: document.getElementById('setting-download-ask'),
   autoUpdateCheck: document.getElementById('setting-auto-update'),
+  addressSuggest: document.getElementById('setting-address-suggest'),
   homeUrl: document.getElementById('setting-home-url'),
 };
 
@@ -735,6 +736,10 @@ function renderSettings() {
   if (document.activeElement !== settingEls.autoUpdateCheck) {
     settingEls.autoUpdateCheck.checked = settings.autoUpdateCheck !== false;
   }
+  if (document.activeElement !== settingEls.addressSuggest) {
+    settingEls.addressSuggest.checked = settings.addressSuggest !== false;
+  }
+  if (settings.addressSuggest === false) closeAddressSuggest();
   updateSettingValueLabels(settings);
 }
 
@@ -821,6 +826,10 @@ settingEls.downloadAskFilename.addEventListener('change', () => {
 });
 settingEls.autoUpdateCheck.addEventListener('change', () => {
   api.updateSettings({ autoUpdateCheck: settingEls.autoUpdateCheck.checked });
+});
+settingEls.addressSuggest.addEventListener('change', () => {
+  if (!settingEls.addressSuggest.checked) closeAddressSuggest();
+  api.updateSettings({ addressSuggest: settingEls.addressSuggest.checked });
 });
 
 // ---------- アップデートの控えめな通知 ----------
@@ -956,27 +965,141 @@ reloadButton.addEventListener('click', () => {
   else api.reload();
 });
 
+// ---------- アドレスバー補完 ----------
+// 履歴とブックマークから候補を出す。設定でオフにでき、
+// シークレットでは履歴候補を出さない。候補を選ばなければ従来通り。
+const addressSuggestBox = document.getElementById('address-suggest');
+let addressSuggestions = [];
+let addressSuggestIndex = -1;
+
+function closeAddressSuggest() {
+  if (addressSuggestBox.hidden && addressSuggestions.length === 0) return;
+  addressSuggestBox.hidden = true;
+  addressSuggestBox.replaceChildren();
+  addressSuggestions = [];
+  addressSuggestIndex = -1;
+  api.setAddressSuggestReserve(0);
+}
+
+function openAddressSuggestion(item) {
+  closeAddressSuggest();
+  addressDirty = false;
+  address.value = item.url;
+  api.go(item.url);
+  address.blur();
+}
+
+function renderAddressSuggest() {
+  addressSuggestBox.replaceChildren();
+  addressSuggestions.forEach((item, index) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'address-suggest-item' + (index === addressSuggestIndex ? ' selected' : '');
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', index === addressSuggestIndex ? 'true' : 'false');
+    if (item.favicon) {
+      const img = document.createElement('img');
+      img.className = 'address-suggest-icon';
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      img.src = item.favicon;
+      img.addEventListener('error', () => { img.remove(); });
+      row.appendChild(img);
+    }
+    const texts = document.createElement('span');
+    texts.className = 'address-suggest-texts';
+    const title = document.createElement('span');
+    title.className = 'address-suggest-title';
+    title.textContent = item.title || item.url;
+    const url = document.createElement('span');
+    url.className = 'address-suggest-url';
+    url.textContent = item.url;
+    texts.append(title, url);
+    row.appendChild(texts);
+    if (item.source === 'bookmark') {
+      const badge = document.createElement('span');
+      badge.className = 'address-suggest-badge';
+      badge.textContent = 'ブックマーク';
+      row.appendChild(badge);
+    }
+    // blurより先に拾い、アドレスバーのフォーカスを奪わない
+    row.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      openAddressSuggestion(item);
+    });
+    addressSuggestBox.appendChild(row);
+  });
+  addressSuggestBox.hidden = addressSuggestions.length === 0;
+  if (!addressSuggestBox.hidden) {
+    const rect = addressSuggestBox.getBoundingClientRect();
+    api.setAddressSuggestReserve(rect.bottom);
+  } else {
+    api.setAddressSuggestReserve(0);
+  }
+}
+
+function updateAddressSuggest() {
+  const settings = dataState.settings || {};
+  if (settings.addressSuggest === false || document.activeElement !== address) {
+    closeAddressSuggest();
+    return;
+  }
+  addressSuggestions = window.TamagoAddressSuggest.suggest(address.value, {
+    history: dataState.history,
+    bookmarks: dataState.bookmarks,
+    incognito,
+    enabled: settings.addressSuggest !== false,
+    limit: 8,
+  });
+  addressSuggestIndex = -1;
+  renderAddressSuggest();
+}
+
 document.getElementById('address-form').addEventListener('submit', (event) => {
   event.preventDefault();
+  const selected = addressSuggestions[addressSuggestIndex];
+  if (selected) {
+    openAddressSuggestion(selected);
+    return;
+  }
   if (!address.value.trim()) return; // 空Enterでは遷移しない
+  closeAddressSuggest();
   addressDirty = false;
   api.go(address.value);
   address.blur();
 });
-address.addEventListener('input', () => { addressDirty = true; });
+address.addEventListener('input', () => {
+  addressDirty = true;
+  updateAddressSuggest();
+});
 address.addEventListener('focus', () => address.select());
 address.addEventListener('blur', () => {
+  closeAddressSuggest();
   addressDirty = false;
   address.value = currentUrl; // 編集をやめたら現在のURLに戻す
 });
 address.addEventListener('keydown', (event) => {
+  if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && addressSuggestions.length > 0) {
+    event.preventDefault();
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    addressSuggestIndex = addressSuggestIndex < 0
+      ? (delta > 0 ? 0 : addressSuggestions.length - 1)
+      : (addressSuggestIndex + delta + addressSuggestions.length) % addressSuggestions.length;
+    renderAddressSuggest();
+    return;
+  }
   if (event.key === 'Escape') {
     event.stopPropagation();
+    if (!addressSuggestBox.hidden) {
+      closeAddressSuggest(); // まず候補だけ閉じる
+      return;
+    }
     addressDirty = false;
     address.value = currentUrl;
     address.blur();
   }
 });
+window.addEventListener('resize', closeAddressSuggest);
 
 // サイドバーの検索ピルは新しいタブで開く
 document.getElementById('sidebar-search').addEventListener('submit', (event) => {

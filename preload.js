@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   activateTab: (id) => ipcRenderer.send('tab:activate', id),
   tabContextAction: (id, action) => ipcRenderer.send('tab:context-action', id, action),
   setTabMenuReserve: (rightEdge) => ipcRenderer.send('ui:tab-menu', rightEdge),
+  setAddressSuggestReserve: (bottomEdge) => ipcRenderer.send('ui:address-suggest', bottomEdge),
   go: (input) => ipcRenderer.send('nav:go', input),
   home: () => ipcRenderer.send('nav:home'),
   back: () => ipcRenderer.send('nav:back'),

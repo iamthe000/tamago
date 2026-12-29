@@ -117,6 +117,8 @@ const DEFAULT_SETTINGS = {
   fontSize: 16,
   // 自動アップデート確認（インストーラー版のみ。npm版では確認しない）
   autoUpdateCheck: true,
+  // URL補完（履歴・ブックマーク）。既定オン、設定でオフにできる
+  addressSuggest: true,
 };
 
 function clampNumber(value, min, max, fallback) {
@@ -166,6 +168,7 @@ function sanitizeSettings(raw) {
   out.fontSize = Math.round(clampNumber(src.fontSize, 12, 20, DEFAULT_SETTINGS.fontSize));
   // 明示的にオフにしたときだけ止める（未保存の旧設定では既定オン）
   out.autoUpdateCheck = src.autoUpdateCheck !== false;
+  out.addressSuggest = src.addressSuggest !== false;
   return out;
 }
 
@@ -249,6 +252,7 @@ function loadData() {
           title: asText(b.title, 500) || b.url,
           url: b.url.slice(0, 4096),
           createdAt: Number(b.createdAt) || 0,
+          favicon: asText(b.favicon, 2048),
         }))
     : [];
   const savedHistory = readJson('history.json', []);
@@ -261,6 +265,8 @@ function loadData() {
           title: asText(h.title, 500) || h.url,
           url: h.url.slice(0, 4096),
           visitedAt: Number(h.visitedAt) || 0,
+          visitCount: Math.max(1, Math.round(Number(h.visitCount) || 1)),
+          favicon: asText(h.favicon, 2048),
         }))
     : [];
   const savedDownloads = readJson('downloads.json', []);
@@ -1109,7 +1115,9 @@ function layout(ctx) {
   // 覆われないようメニューの右端までコンテンツを寄せる
   if (ctx.tabMenuRight) x = Math.max(x, ctx.tabMenuRight + PANEL_GAP);
   x += PANEL_BORDER_INSET;
-  const y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+  let y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+  // アドレスバー補完もrenderer描画なので、下端までコンテンツを寄せる
+  if (ctx.addressSuggestBottom) y = Math.max(y, ctx.addressSuggestBottom + PANEL_GAP);
   active.view.setBounds({
     x,
     y,
@@ -1147,12 +1155,23 @@ function recordHistory(ctx, tab) {
   }
   tab.lastHistoryUrl = url;
   const now = Date.now();
-  const latest = history[0];
-  if (latest && latest.url === url) {
-    latest.visitedAt = now;
-    if (tab.title) latest.title = tab.title;
+  const existingIndex = history.findIndex((h) => h.url === url);
+  if (existingIndex >= 0) {
+    const [entry] = history.splice(existingIndex, 1);
+    entry.visitedAt = now;
+    entry.visitCount = Math.max(1, Number(entry.visitCount) || 1) + 1;
+    if (tab.title) entry.title = tab.title;
+    if (tab.favicon && !tab.favicon.startsWith('data:')) entry.favicon = tab.favicon;
+    history.unshift(entry);
   } else {
-    history.unshift({ id: nextDataId++, title: tab.title || url, url, visitedAt: now });
+    history.unshift({
+      id: nextDataId++,
+      title: tab.title || url,
+      url,
+      visitedAt: now,
+      visitCount: 1,
+      favicon: tab.favicon && !tab.favicon.startsWith('data:') ? tab.favicon : '',
+    });
     history = history.slice(0, 500);
   }
   saveHistory();
@@ -1831,7 +1850,13 @@ function toggleCurrentBookmark(ctx) {
   if (index >= 0) {
     bookmarks.splice(index, 1);
   } else {
-    bookmarks.unshift({ id: nextDataId++, title: active.title || url, url, createdAt: Date.now() });
+    bookmarks.unshift({
+      id: nextDataId++,
+      title: active.title || url,
+      url,
+      createdAt: Date.now(),
+      favicon: active.favicon && !active.favicon.startsWith('data:') ? active.favicon : '',
+    });
   }
   saveBookmarks();
   sendDataState(true);
@@ -2481,6 +2506,11 @@ ipcMain.on('tab:context-action', (event, id, action) => withCtx(event, (ctx) => 
 ipcMain.on('ui:tab-menu', (event, rightEdge) => withCtx(event, (ctx) => {
   const value = Number(rightEdge);
   ctx.tabMenuRight = Number.isFinite(value) && value > 0 ? Math.ceil(value) : 0;
+  layout(ctx);
+}));
+ipcMain.on('ui:address-suggest', (event, bottomEdge) => withCtx(event, (ctx) => {
+  const value = Number(bottomEdge);
+  ctx.addressSuggestBottom = Number.isFinite(value) && value > 0 ? Math.ceil(value) : 0;
   layout(ctx);
 }));
 
