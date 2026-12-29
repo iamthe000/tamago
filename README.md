@@ -9,9 +9,14 @@ Electron製ブラウザ。卵色の背景に、白い角丸パネルとピル型
 Node.js が必要。GitHub から直接インストールできる。
 
 ```
-npm install -g github:iamthe000/tamago
+npm install -g --allow-git=root --allow-scripts=electron github:iamthe000/tamago
 tamago
 ```
+
+npm 12 からは git からの取得と依存パッケージのインストールスクリプト
+（Electron のダウンロードはこれ）が既定で止まるので、上の2つのフラグで
+許可している。付けないと `EALLOWGIT` で失敗したり、Electron が入らず
+起動時にエラーになったりする。
 
 引数にURLを渡すと、そのページをタブで開く（複数可）。
 すでに起動しているときは、既存のウィンドウにタブが追加される。
@@ -23,7 +28,7 @@ tamago https://example.com
 インストールせずに試すだけなら npx でも起動できる。
 
 ```
-npx github:iamthe000/tamago
+npx --allow-git=root --allow-scripts=electron github:iamthe000/tamago
 ```
 
 初回は Electron のダウンロードが入るのでそれなりに重い。
@@ -36,8 +41,12 @@ npm install
 npm start
 ```
 
-`npm install` で Electron が入る。WSL2 ではプロジェクトは `/mnt/c/` ではなく
-WSL 側のホームに置くこと。
+`npm install` で Electron が入る。npm 12 で Electron のインストール
+スクリプトが止められたら（起動時に「Electron failed to install
+correctly」と出る）、`npm install-scripts approve electron` を実行してから
+もう一度 `npm install` する（`--allow-scripts` フラグはグローバル／npx
+用で、プロジェクト内の `npm install` では使えない）。
+WSL2 ではプロジェクトは `/mnt/c/` ではなく WSL 側のホームに置くこと。
 
 ## できること
 
