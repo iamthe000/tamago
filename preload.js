@@ -61,6 +61,10 @@ contextBridge.exposeInMainWorld('browserAPI', {
   resetSettings: () => ipcRenderer.invoke('settings:reset'),
   pickDownloadDir: () => ipcRenderer.invoke('settings:pick-download-dir'),
   clearDownloadDir: () => ipcRenderer.send('settings:clear-download-dir'),
+  pickExtension: () => ipcRenderer.invoke('extensions:pick'),
+  setExtensionEnabled: (extPath, enabled) => ipcRenderer.send('extensions:set-enabled', extPath, Boolean(enabled)),
+  removeExtension: (extPath) => ipcRenderer.send('extensions:remove', extPath),
+  openExtensionPopup: (extPath) => ipcRenderer.send('extensions:open-popup', extPath),
   checkForUpdates: () => ipcRenderer.send('update:check'),
   restartToUpdate: () => ipcRenderer.send('update:restart'),
 

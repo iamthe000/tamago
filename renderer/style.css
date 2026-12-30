@@ -1239,3 +1239,9 @@ body.animations #side-panel:not([hidden]) {
   body.animations .tab:active,
   body.animations button:active:not(:disabled) { transform: none; }
 }
+
+/* 拡張機能一覧 */
+.extension-item { cursor: default; }
+.extension-toggle { flex: none; width: 16px; height: 16px; accent-color: #8a7d4f; }
+.extension-delete { visibility: visible; }
+#setting-extension-pick { margin-top: 4px; }

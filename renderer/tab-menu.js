@@ -35,6 +35,12 @@ const TAB_MENU_ITEMS = [
     disabledWhenSingleTab: true,
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="3"></rect><line x1="3" y1="3" x2="6" y2="6"></line><line x1="6" y1="3" x2="3" y2="6"></line><line x1="18" y1="3" x2="21" y2="6"></line><line x1="21" y1="3" x2="18" y2="6"></line><line x1="3" y1="18" x2="6" y2="21"></line><line x1="6" y1="18" x2="3" y2="21"></line><line x1="18" y1="18" x2="21" y2="21"></line><line x1="21" y1="18" x2="18" y2="21"></line></svg>',
   },
+  { separator: true },
+  {
+    action: 'devtools',
+    label: '開発者ツール',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8,7 3.5,12 8,17"></polyline><polyline points="16,7 20.5,12 16,17"></polyline><line x1="13.5" y1="4.5" x2="10.5" y2="19.5"></line></svg>',
+  },
   {
     action: 'copy-url',
     label: 'URLをコピー',

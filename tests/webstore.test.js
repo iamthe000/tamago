@@ -1,0 +1,97 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const zlib = require('zlib');
+const {
+  assessManifest,
+  isValidExtensionId,
+  crxZipOffset,
+  readZipEntries,
+  extractZipEntry,
+  isSafeEntryName,
+} = require('../webstore');
+
+test('判定: 素朴な拡張は動きそう、DNRは難しそう、履歴系は一部制限', () => {
+  assert.equal(assessManifest({
+    manifest_version: 3, name: 'x', permissions: ['storage', 'activeTab'],
+    background: { service_worker: 'sw.js' },
+  }).level, 'likely');
+  assert.equal(assessManifest({
+    manifest_version: 3, name: 'x', permissions: ['declarativeNetRequest'],
+  }).level, 'hard');
+  assert.equal(assessManifest({
+    manifest_version: 2, name: 'x', permissions: ['history', 'webRequestBlocking'],
+  }).level, 'limited');
+  assert.equal(assessManifest(null), null);
+});
+
+test('拡張IDの形式', () => {
+  assert.equal(isValidExtensionId('cjpalhdlnbpafiamejdnhcphjbkeiagm'), true);
+  assert.equal(isValidExtensionId('short'), false);
+  assert.equal(isValidExtensionId('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz'), false);
+});
+
+// テスト用の最小ZIPを作る（store + deflate）
+function buildZip(files) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, text, method] of files) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const raw = Buffer.from(text, 'utf8');
+    const data = method === 8 ? zlib.deflateRawSync(raw) : raw;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const centralSize = centrals.reduce((sum, b) => sum + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...centrals, eocd]);
+}
+
+test('CRX3ヘッダを飛ばしてmanifest.jsonを取り出せる', () => {
+  const zip = buildZip([
+    ['manifest.json', '{"manifest_version":3,"name":"x"}', 8],
+    ['content.js', 'console.log(1)', 0],
+  ]);
+  const header = Buffer.alloc(12 + 10);
+  header.write('Cr24', 0, 'ascii');
+  header.writeUInt32LE(3, 4);
+  header.writeUInt32LE(10, 8);
+  const crx = Buffer.concat([header, zip]);
+  const offset = crxZipOffset(crx);
+  assert.equal(offset, 22);
+  const entries = readZipEntries(crx, offset);
+  assert.equal(entries.length, 2);
+  const manifest = JSON.parse(extractZipEntry(crx, entries[0]).toString('utf8'));
+  assert.equal(manifest.name, 'x');
+  assert.equal(extractZipEntry(crx, entries[1]).toString('utf8'), 'console.log(1)');
+  // 素のZIPはオフセット0
+  assert.equal(crxZipOffset(zip), 0);
+});
+
+test('zip slipになる名前を弾く', () => {
+  assert.equal(isSafeEntryName('a/b.js'), true);
+  assert.equal(isSafeEntryName('../evil.js'), false);
+  assert.equal(isSafeEntryName('/abs.js'), false);
+  assert.equal(isSafeEntryName('C:\\evil.js'), false);
+});

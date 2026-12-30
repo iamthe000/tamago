@@ -7,6 +7,19 @@ const { installerSizeBytes, requiredStorage, evaluateStorage } = require('./upda
 const { nextWheelZoom } = require('./zoom');
 const { PIP_TOGGLE_SOURCE } = require('./pip');
 const {
+  extensionPathKey,
+  sanitizeExtensionEntries,
+  manifestInfo,
+} = require('./extensions');
+const {
+  assessManifest,
+  isValidExtensionId,
+  crxZipOffset,
+  readZipEntries,
+  extractZipEntry,
+  isSafeEntryName,
+} = require('./webstore');
+const {
   boundsEqual,
   maximizedBoundsFor: maximizedBoundsForDisplays,
   restoreBoundsWithinWorkAreas,
@@ -128,6 +141,11 @@ const DEFAULT_SETTINGS = {
   addressSuggest: true,
   // UIの小さなアニメーション。既定オン、設定でオフにできる
   animations: true,
+  // Chrome拡張をシークレットウィンドウでも有効にするか。既定オフ
+  // （拡張は閲覧内容を見られるため、シークレットでは止めるのが無難）
+  extensionsInIncognito: false,
+  // Chromeウェブストアの詳細ページに「tamago対応」判定バッジを出す。既定オン
+  webstoreBadge: true,
 };
 
 function clampNumber(value, min, max, fallback) {
@@ -179,6 +197,8 @@ function sanitizeSettings(raw) {
   out.autoUpdateCheck = src.autoUpdateCheck !== false;
   out.addressSuggest = src.addressSuggest !== false;
   out.animations = src.animations !== false;
+  out.extensionsInIncognito = Boolean(src.extensionsInIncognito);
+  out.webstoreBadge = src.webstoreBadge !== false;
   return out;
 }
 
@@ -226,6 +246,9 @@ let bookmarks = []; // { id, title, url, createdAt }
 let history = []; // { id, title, url, visitedAt } 新しい順
 let downloads = []; // 通常ウィンドウのダウンロード記録
 let typingBest = null; // タイピングゲームのベスト { score, accuracy, wpm, date }
+// Chrome拡張（展開済みフォルダ）。{ path, enabled, name, version, popup }
+// に実行時の id / error を足して持つ。保存するのは id/error 以外。
+let extensions = [];
 const downloadItems = new Map(); // id -> { item, ctx, entry }
 let nextDataId = 1;
 
@@ -311,6 +334,9 @@ function loadData() {
     }
     : null;
 
+  extensions = sanitizeExtensionEntries(readJson('extensions.json', []))
+    .map((entry) => ({ ...entry, id: '', error: '' }));
+
   const ids = [...bookmarks, ...history, ...downloads].map((item) => Number(item.id) || 0);
   nextDataId = Math.max(0, ...ids) + 1;
 }
@@ -318,6 +344,15 @@ function loadData() {
 function saveSettings() { writeJson('settings.json', settings); }
 function saveBookmarks() { writeJson('bookmarks.json', bookmarks); }
 function saveDownloads() { writeJson('downloads.json', downloads.slice(0, 100)); }
+function saveExtensions() {
+  writeJson('extensions.json', extensions.map((entry) => ({
+    path: entry.path,
+    enabled: entry.enabled,
+    name: entry.name,
+    version: entry.version,
+    popup: entry.popup,
+  })));
+}
 
 // 履歴は遷移のたびに書くと同期書き込みが嵩むので間引く
 let historySaveTimer = null;
@@ -754,6 +789,7 @@ function dataStateFor(ctx, host = null) {
     windowId: ctx.id,
     incognito: ctx.incognito,
     typingBest: ctx.incognito ? null : typingBest,
+    extensions: publicExtensions(),
     update: updateState,
     passkey: passkeyStatus(),
     versions: {
@@ -773,8 +809,9 @@ function dataStateFor(ctx, host = null) {
     history: [],
     downloads: [],
     typingBest: null,
+    extensions: [],
   };
-  if (host === 'settings') return { ...base, settings };
+  if (host === 'settings') return { ...base, settings, extensions: full.extensions };
   if (host === 'history') return { ...base, history: full.history };
   if (host === 'bookmarks') return { ...base, bookmarks };
   if (host === 'downloads') return { ...base, downloads: full.downloads };
@@ -1223,7 +1260,7 @@ async function confirmOpenExternal(ctx, url) {
 }
 
 function isInternalUrl(url) {
-  return /^(https?|about):/i.test(url) || isTamagoUrl(url);
+  return /^(https?|about|chrome-extension):/i.test(url) || isTamagoUrl(url);
 }
 
 // ---------- タブ ----------
@@ -1735,6 +1772,7 @@ function sleepTab(ctx, tab) {
   if (tab.loading) return;
   if (tab.view.webContents.isCurrentlyAudible()) return; // 音が鳴っているタブは休ませない
   if (tab.pipActive) return; // PiP表示中のタブも休ませない
+  if (tab.view.webContents.isDevToolsOpened()) return; // DevTools表示中も休ませない
   tab.pendingUrl = tab.url;
   tab.hasVideo = false;
   tab.pipActive = false;
@@ -1807,6 +1845,390 @@ async function togglePictureInPicture(ctx) {
     ctx.win.webContents.send('ui:toast',
       result === 'none' ? '再生できる動画が見つかりませんでした' : 'PiP表示できませんでした');
   }
+}
+
+// ---------- Chromeウェブストアの対応判定 ----------
+// 詳細ページを開いたとき、拡張IDから正規の更新エンドポイント
+// （clients2.google.com の update2）でCRXを取得し、manifestの
+// 要求権限等をElectronの対応範囲と照合して「動きそう／一部制限／
+// 難しそう」を推定する。取得したCRXはキャッシュし、バッジの
+// 「tamagoに追加」を押したときだけ展開して登録する。
+// シークレットではバッジを出さない（判定のための通信もしない）。
+const WEBSTORE_MAX_CRX_BYTES = 100 * 1024 * 1024;
+const webstoreCache = new Map(); // id -> { version, manifest, crxPath }
+
+function webstoreCacheDir() {
+  return path.join(app.getPath('userData'), 'webstore-cache');
+}
+
+async function fetchWithTimeout(url, timeoutMs = 20000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal, redirect: 'follow' });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 更新チェックで最新版とCRXのURLを取る
+async function webstoreUpdateInfo(id) {
+  const prodversion = process.versions.chrome || '131.0.0.0';
+  const params = new URLSearchParams({
+    response: 'updatecheck',
+    prodversion,
+    acceptformat: 'crx2,crx3',
+    x: `id=${id}&installsource=ondemand&uc`,
+  });
+  const response = await fetchWithTimeout(
+    `https://clients2.google.com/service/update2/crx?${params}`,
+  );
+  if (!response.ok) return null;
+  const xml = await response.text();
+  const codebase = /codebase="([^"]+)"/.exec(xml);
+  const version = /<updatecheck[^>]*\bversion="([^"]+)"/.exec(xml)
+    || /\bversion="([^"]+)"/.exec(xml);
+  if (!codebase) return null;
+  return {
+    codebase: codebase[1].replace(/&amp;/g, '&'),
+    version: version ? version[1] : '',
+  };
+}
+
+async function downloadCrx(id, codebase) {
+  const response = await fetchWithTimeout(codebase, 60000);
+  if (!response.ok) throw new Error(`ダウンロードに失敗しました (${response.status})`);
+  const length = Number(response.headers.get('content-length')) || 0;
+  if (length > WEBSTORE_MAX_CRX_BYTES) throw new Error('拡張が大きすぎます');
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length > WEBSTORE_MAX_CRX_BYTES) throw new Error('拡張が大きすぎます');
+  const dir = webstoreCacheDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const crxPath = path.join(dir, `${id}.crx`);
+  fs.writeFileSync(crxPath, buffer);
+  return { buffer, crxPath };
+}
+
+function manifestFromCrx(buffer) {
+  const offset = crxZipOffset(buffer);
+  if (offset < 0) return null;
+  const entries = readZipEntries(buffer, offset);
+  if (!entries) return null;
+  const manifestEntry = entries.find((entry) => entry.name === 'manifest.json');
+  if (!manifestEntry) return null;
+  try {
+    return JSON.parse(extractZipEntry(buffer, manifestEntry).toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function webstoreAssess(id) {
+  if (!isValidExtensionId(id)) return { ok: false, reason: 'invalid-id' };
+  const alreadyAdded = extensions.some(
+    (entry) => extensionPathKey(entry.path).endsWith(id),
+  );
+  const cached = webstoreCache.get(id);
+  if (cached && cached.manifest) {
+    return {
+      ok: true,
+      version: cached.version,
+      alreadyAdded,
+      ...assessManifest(cached.manifest),
+    };
+  }
+  const info = await webstoreUpdateInfo(id);
+  if (!info) return { ok: false, reason: 'not-found' };
+  const { buffer, crxPath } = await downloadCrx(id, info.codebase);
+  const manifest = manifestFromCrx(buffer);
+  if (!manifest) return { ok: false, reason: 'bad-manifest' };
+  webstoreCache.set(id, { version: info.version, manifest, crxPath });
+  const assessment = assessManifest(manifest);
+  if (!assessment) return { ok: false, reason: 'bad-manifest' };
+  return { ok: true, version: info.version, alreadyAdded, ...assessment };
+}
+
+// CRXを展開して拡張として登録する（バッジのボタン明示操作時のみ）
+async function webstoreAdd(ctx, id) {
+  if (!isValidExtensionId(id)) return { ok: false, reason: 'invalid-id' };
+  let cached = webstoreCache.get(id);
+  if (!cached || !cached.crxPath || !fs.existsSync(cached.crxPath)) {
+    const assessed = await webstoreAssess(id);
+    if (!assessed.ok) return assessed;
+    cached = webstoreCache.get(id);
+  }
+  const buffer = fs.readFileSync(cached.crxPath);
+  const offset = crxZipOffset(buffer);
+  const entries = offset >= 0 ? readZipEntries(buffer, offset) : null;
+  if (!entries || entries.length === 0 || entries.length > 5000) {
+    return { ok: false, reason: 'bad-crx' };
+  }
+  const totalSize = entries.reduce((sum, entry) => sum + entry.uncompressedSize, 0);
+  if (totalSize > 200 * 1024 * 1024) return { ok: false, reason: 'too-large' };
+
+  const destDir = path.join(app.getPath('userData'), 'extensions-store', id);
+  fs.rmSync(destDir, { recursive: true, force: true });
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of entries) {
+    if (!isSafeEntryName(entry.name)) continue;
+    const dest = path.join(destDir, entry.name);
+    if (entry.name.endsWith('/')) {
+      fs.mkdirSync(dest, { recursive: true });
+      continue;
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, extractZipEntry(buffer, entry));
+  }
+  const info = readExtensionManifest(destDir);
+  if (!info) return { ok: false, reason: 'bad-manifest' };
+
+  const existing = extensions.find(
+    (entry) => extensionPathKey(entry.path) === extensionPathKey(destDir),
+  );
+  if (existing) {
+    existing.enabled = true;
+    existing.name = info.name || existing.name;
+    existing.version = info.version;
+    existing.popup = info.popup;
+    existing.error = '';
+  } else {
+    extensions.push({
+      path: destDir,
+      enabled: true,
+      name: info.name || id,
+      version: info.version,
+      popup: info.popup,
+      id: '',
+      error: '',
+    });
+  }
+  saveExtensions();
+  await syncAllExtensionSessions();
+  const entry = extensions.find(
+    (e) => extensionPathKey(e.path) === extensionPathKey(destDir),
+  );
+  toast(ctx, entry && entry.error
+    ? `拡張を読み込めませんでした: ${entry.name}`
+    : `tamagoに追加しました: ${entry ? entry.name : id}`);
+  return { ok: !(entry && entry.error), alreadyAdded: true };
+}
+
+// バッジ用IPCの送信元確認。ウェブストアのトップフレームだけ受ける。
+function webstoreCtxFromSender(event) {
+  const sender = event && event.sender;
+  if (!sender || sender.isDestroyed()) return null;
+  if (!event.senderFrame || event.senderFrame !== sender.mainFrame) return null;
+  let url;
+  try {
+    url = new URL(event.senderFrame.url);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.hostname !== 'chromewebstore.google.com') {
+    return null;
+  }
+  return ctxFromWebContents(sender);
+}
+
+// ---------- 開発者ツール ----------
+// 別ウィンドウ（detach）で開く。コンテンツViewに重ねる形だと
+// レイアウトがずれるため。休止中タブは読み直してから開く。
+function toggleDevTools(ctx, tab) {
+  if (!ctx || !tab) return;
+  ensureView(ctx, tab);
+  const wc = tab.view.webContents;
+  if (wc.isDestroyed()) return;
+  if (wc.isDevToolsOpened()) wc.closeDevTools();
+  else wc.openDevTools({ mode: 'detach', activate: true });
+}
+
+// ---------- Chrome拡張 ----------
+// Electronの session.loadExtension で、展開済みフォルダ
+// （manifest.jsonのあるフォルダ）だけを読み込む。Chromeウェブストア
+// からの直接インストールはできない。対応APIはElectronのサブセット
+// （content script、tabs、storage、webRequestの一部等）で、
+// 動かない拡張もある。読み込むのはユーザーが設定画面で明示的に
+// 選んだフォルダだけ。tamago:// 内部ページにはcontent scriptの
+// マッチパターンが当たらない（http/https/file向けのため）うえ、
+// 内部APIは送信元URLで二重に守っている。
+// シークレットセッションには既定で読み込まず、設定
+// 「シークレットでも拡張を有効にする」をオンにしたときだけ読み込む。
+const loadedExtensionsBySession = new WeakMap(); // ses -> Map<pathKey, extensionId>
+
+function publicExtensions() {
+  return extensions.map((entry) => ({
+    path: entry.path,
+    enabled: entry.enabled,
+    name: entry.name || entry.path,
+    version: entry.version,
+    popup: entry.popup,
+    error: entry.error || '',
+  }));
+}
+
+function loadedMapFor(ses) {
+  let map = loadedExtensionsBySession.get(ses);
+  if (!map) {
+    map = new Map();
+    loadedExtensionsBySession.set(ses, map);
+  }
+  return map;
+}
+
+async function loadExtensionInto(ses, entry) {
+  const map = loadedMapFor(ses);
+  const key = extensionPathKey(entry.path);
+  if (map.has(key)) return true;
+  try {
+    const loaded = await ses.loadExtension(entry.path, { allowFileAccess: false });
+    map.set(key, loaded.id);
+    entry.id = loaded.id;
+    if (loaded.name) entry.name = String(loaded.name).slice(0, 200);
+    if (loaded.version) entry.version = String(loaded.version).slice(0, 64);
+    entry.error = '';
+    return true;
+  } catch (error) {
+    entry.error = String(error && error.message ? error.message : error).slice(0, 300);
+    diag('extension-load-failed', { error: entry.error });
+    return false;
+  }
+}
+
+function removeExtensionFrom(ses, entry) {
+  const map = loadedMapFor(ses);
+  const key = extensionPathKey(entry.path);
+  const id = map.get(key) || entry.id;
+  map.delete(key);
+  if (!id) return;
+  try { ses.removeExtension(id); } catch { /* 既に無い等は無視 */ }
+}
+
+// セッションの読み込み状態を、登録一覧と設定に合わせる
+async function syncExtensionsForSession(ses, incognito) {
+  if (!ses) return;
+  const allowed = !incognito || settings.extensionsInIncognito;
+  for (const entry of extensions) {
+    if (allowed && entry.enabled) await loadExtensionInto(ses, entry);
+    else removeExtensionFrom(ses, entry);
+  }
+}
+
+async function syncAllExtensionSessions() {
+  await syncExtensionsForSession(session.defaultSession, false);
+  for (const ctx of windows) {
+    if (ctx.incognito && ctx.session) {
+      await syncExtensionsForSession(ctx.session, true);
+    }
+  }
+  saveExtensions();
+  sendDataState(true);
+}
+
+// manifest.json を読んで登録情報を作る。読めなければ null。
+function readExtensionManifest(dir) {
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+  let messages = null;
+  const locale = typeof manifest.default_locale === 'string' ? manifest.default_locale : '';
+  if (locale && /^[A-Za-z0-9_-]+$/.test(locale)) {
+    try {
+      messages = JSON.parse(fs.readFileSync(
+        path.join(dir, '_locales', locale, 'messages.json'), 'utf8',
+      ));
+    } catch { /* ロケールが無ければ名前はそのまま */ }
+  }
+  return manifestInfo(manifest, messages);
+}
+
+function toast(ctx, text) {
+  if (ctx && ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('ui:toast', text);
+  }
+}
+
+// 設定画面から展開済み拡張フォルダを選んで追加する
+async function pickExtensionDir(ctx) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return { ok: false };
+  const result = await dialog.showOpenDialog(ctx.win, {
+    title: 'Chrome拡張のフォルダを選ぶ（manifest.jsonのあるフォルダ）',
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || result.filePaths.length === 0) return { ok: false, canceled: true };
+  const dir = result.filePaths[0];
+  const info = readExtensionManifest(dir);
+  if (!info) {
+    toast(ctx, 'manifest.jsonが見つからないか、拡張として読めませんでした');
+    return { ok: false, reason: 'invalid' };
+  }
+  if (extensions.some((entry) => extensionPathKey(entry.path) === extensionPathKey(dir))) {
+    toast(ctx, 'その拡張は既に追加されています');
+    return { ok: false, reason: 'duplicate' };
+  }
+  const entry = {
+    path: dir,
+    enabled: true,
+    name: info.name || path.basename(dir),
+    version: info.version,
+    popup: info.popup,
+    id: '',
+    error: '',
+  };
+  extensions.push(entry);
+  saveExtensions();
+  await syncAllExtensionSessions();
+  toast(ctx, entry.error
+    ? `拡張を読み込めませんでした: ${entry.name}`
+    : `拡張を追加しました: ${entry.name}`);
+  return { ok: !entry.error };
+}
+
+async function setExtensionEnabled(extPath, enabled) {
+  const entry = extensions.find(
+    (e) => extensionPathKey(e.path) === extensionPathKey(extPath),
+  );
+  if (!entry) return;
+  entry.enabled = Boolean(enabled);
+  if (entry.enabled) entry.error = '';
+  saveExtensions();
+  await syncAllExtensionSessions();
+}
+
+async function removeExtensionEntry(extPath) {
+  const index = extensions.findIndex(
+    (e) => extensionPathKey(e.path) === extensionPathKey(extPath),
+  );
+  if (index < 0) return;
+  const [entry] = extensions.splice(index, 1);
+  removeExtensionFrom(session.defaultSession, entry);
+  for (const ctx of windows) {
+    if (ctx.incognito && ctx.session) removeExtensionFrom(ctx.session, entry);
+  }
+  saveExtensions();
+  sendDataState(true);
+}
+
+// ポップアップ（browser action）は小窓ではなく新しいタブで開く簡易対応。
+// ツールバーに拡張ボタンを並べる形は未対応。
+async function openExtensionPopup(ctx, extPath) {
+  const entry = extensions.find(
+    (e) => extensionPathKey(e.path) === extensionPathKey(extPath),
+  );
+  if (!entry || !entry.enabled || !entry.popup) return;
+  if (ctx.incognito && !settings.extensionsInIncognito) {
+    toast(ctx, 'シークレットでは拡張が無効です（設定で有効にできます）');
+    return;
+  }
+  const ses = ctx.incognito && ctx.session ? ctx.session : session.defaultSession;
+  if (!(await loadExtensionInto(ses, entry)) || !entry.id) {
+    toast(ctx, `拡張を読み込めませんでした: ${entry.name}`);
+    sendDataState(true);
+    return;
+  }
+  createTab(ctx, `chrome-extension://${entry.id}/${entry.popup}`);
 }
 
 // ---------- ショートカット ----------
@@ -1890,6 +2312,9 @@ function attachShortcuts(ctx, wc) {
       const ids = [...ctx.tabs.keys()];
       const target = key === '9' ? ids[ids.length - 1] : ids[Number(key) - 1];
       if (target !== undefined) activateTab(ctx, target);
+    } else if (key === 'f12' || (mod && input.shift && key === 'i')) {
+      event.preventDefault();
+      toggleDevTools(ctx, activeTab());
     } else if (input.alt && !mod && key === 'p') {
       event.preventDefault();
       togglePictureInPicture(ctx);
@@ -2419,6 +2844,7 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     win: null,
     incognito,
     partition,
+    session: ses,
     isPrimary: restore && !incognito,
     tabs: new Map(),
     activeTabId: null,
@@ -2441,6 +2867,13 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
   };
   windows.add(ctx);
   setupSessionHandlers(ses, incognito ? ctx : null);
+  // シークレットへの拡張読み込みは設定次第（既定オフ）。初期タブは
+  // 内部ページなので、読み込み完了を待たずに開いてよい。
+  if (incognito) {
+    syncExtensionsForSession(ses, true)
+      .then(() => sendDataState(true))
+      .catch(() => {});
+  }
 
   const offset = (windowId - 1) % 6 * 28;
   ctx.win = new BrowserWindow({
@@ -2743,6 +3176,8 @@ async function tabContextAction(ctx, id, action) {
       if (otherId !== id) closeTab(ctx, otherId);
     }
     if (ctx.tabs.has(id)) activateTab(ctx, id);
+  } else if (action === 'devtools') {
+    toggleDevTools(ctx, tab);
   } else if (action === 'copy-url') {
     const url = tabDisplayUrl(tab);
     if (!url) return;
@@ -3064,11 +3499,15 @@ function applySettings({ zoomChanged = false } = {}) {
 function updateSettings(partial) {
   if (!partial || typeof partial !== 'object') return;
   const prevZoom = settings.defaultZoom;
+  const prevExtensionsInIncognito = settings.extensionsInIncognito;
   // downloadDir はフォルダ選択ダイアログ／リセット経由でのみ変える
   const { downloadDir: _ignored, ...rest } = partial;
   settings = sanitizeSettings({ ...settings, ...rest });
   saveSettings();
   applySettings({ zoomChanged: settings.defaultZoom !== prevZoom });
+  if (settings.extensionsInIncognito !== prevExtensionsInIncognito) {
+    syncAllExtensionSessions().catch(() => {});
+  }
 }
 
 ipcMain.on('settings:update', (event, partial) => withCtx(event, () => updateSettings(partial)));
@@ -3093,6 +3532,8 @@ async function resetSettingsWithConfirm(ctx) {
   settings = { ...DEFAULT_SETTINGS };
   saveSettings();
   applySettings({ zoomChanged: true });
+  // 拡張の一覧自体は消さないが、シークレットでの有効化は既定オフに戻る
+  syncAllExtensionSessions().catch(() => {});
   return true;
 }
 
@@ -3125,6 +3566,45 @@ function clearDownloadDir() {
   sendDataState(true);
 }
 ipcMain.on('settings:clear-download-dir', (event) => withCtx(event, () => clearDownloadDir()));
+ipcMain.handle('extensions:pick', (event) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return { ok: false };
+  return pickExtensionDir(ctxFromSender(event.sender));
+});
+ipcMain.on('extensions:set-enabled', (event, extPath, enabled) => withCtx(event, () => {
+  setExtensionEnabled(String(extPath || ''), Boolean(enabled)).catch(() => {});
+}));
+ipcMain.on('extensions:remove', (event, extPath) => withCtx(event, () => {
+  removeExtensionEntry(String(extPath || '')).catch(() => {});
+}));
+ipcMain.on('extensions:open-popup', (event, extPath) => withCtx(event, (ctx) => {
+  openExtensionPopup(ctx, String(extPath || '')).catch(() => {});
+}));
+ipcMain.handle('webstore:assess', async (event, id) => {
+  const ctx = webstoreCtxFromSender(event);
+  // シークレットではバッジ自体を出さない（判定通信もしない）
+  if (!ctx || ctx.incognito || !settings.webstoreBadge) return { ok: false, reason: 'disabled' };
+  try {
+    return await webstoreAssess(String(id || ''));
+  } catch (error) {
+    diag('webstore-assess-failed', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+    return { ok: false, reason: 'fetch-failed' };
+  }
+});
+ipcMain.handle('webstore:add', async (event, id) => {
+  const ctx = webstoreCtxFromSender(event);
+  if (!ctx || ctx.incognito || !settings.webstoreBadge) return { ok: false, reason: 'disabled' };
+  try {
+    return await webstoreAdd(ctx, String(id || ''));
+  } catch (error) {
+    diag('webstore-add-failed', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+    toast(ctx, 'tamagoに追加できませんでした');
+    return { ok: false, reason: 'failed' };
+  }
+});
 ipcMain.on('update:check', (event) => withCtx(event, () => checkForUpdates()));
 ipcMain.on('update:restart', (event) => withCtx(event, () => restartToUpdate()));
 
@@ -3145,7 +3625,7 @@ function internalCtxFromSender(event) {
 // ホストごとに使える内部APIを絞る。typing / newtab / error / 未知ホストに
 // 設定変更や履歴全消去の権限は渡さない。
 const INTERNAL_API_ALLOW = {
-  settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open'],
+  settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open', 'pickExtension', 'setExtensionEnabled', 'removeExtension', 'openExtensionPopup'],
   history: ['getState', 'open', 'removeHistory', 'clearHistory'],
   bookmarks: ['getState', 'open', 'addBookmark', 'removeBookmark'],
   downloads: ['getState', 'open', 'downloadOpenFolder', 'downloadOpenFile', 'downloadCancel', 'downloadClearFinished'],
@@ -3215,6 +3695,24 @@ ipcMain.handle('internal:pick-download-dir', (event) => (
 ));
 ipcMain.on('internal:clear-download-dir', (event) => {
   if (internalAllowed(event, 'clearDownloadDir')) clearDownloadDir();
+});
+ipcMain.handle('internal:pick-extension', (event) => {
+  const ctx = internalAllowed(event, 'pickExtension');
+  return ctx ? pickExtensionDir(ctx) : { ok: false };
+});
+ipcMain.on('internal:set-extension-enabled', (event, extPath, enabled) => {
+  if (internalAllowed(event, 'setExtensionEnabled')) {
+    setExtensionEnabled(String(extPath || ''), Boolean(enabled)).catch(() => {});
+  }
+});
+ipcMain.on('internal:remove-extension', (event, extPath) => {
+  if (internalAllowed(event, 'removeExtension')) {
+    removeExtensionEntry(String(extPath || '')).catch(() => {});
+  }
+});
+ipcMain.on('internal:open-extension-popup', (event, extPath) => {
+  const ctx = internalAllowed(event, 'openExtensionPopup');
+  if (ctx) openExtensionPopup(ctx, String(extPath || '')).catch(() => {});
 });
 ipcMain.on('internal:open', (event, url, options) => {
   const ctx = internalAllowed(event, 'open');
@@ -3343,11 +3841,17 @@ app.on('second-instance', (_event, argv) => {
   }
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   configureWebAuthnIfAvailable();
   loadData();
   setupSessionHandlers(session.defaultSession, null);
+  // 拡張は最初のページ読み込み前に読み込んでおく（content scriptのため）。
+  // 壊れた拡張で起動が止まらないよう、待ち時間に上限を付ける。
+  await Promise.race([
+    syncExtensionsForSession(session.defaultSession, false).catch(() => {}),
+    new Promise((resolve) => { setTimeout(resolve, 5000); }),
+  ]);
   screen.on('display-metrics-changed', onDisplayMetricsChanged);
   setInterval(checkTabSleep, 30 * 1000);
   createWindow({ restore: true, initialUrls: cliUrlsFromArgv(process.argv) });
