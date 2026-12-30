@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+<title>tamago</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="webstore-badge-overlay">
+  <!-- Chromeウェブストア対応判定バッジ専用の透明オーバーレイ。
+       以前はページDOMへ注入していたが、ウェブストア側のCSP／
+       Trusted Typesで弾かれて表示されなかったため、コンテンツViewの
+       上に重ねる別Viewで出す。メイン部分は押し込まない。 -->
+  <div id="webstore-badge" hidden></div>
+  <script src="webstore-badge.js"></script>
+</body>
+</html>

@@ -1245,3 +1245,35 @@ body.animations #side-panel:not([hidden]) {
 .extension-toggle { flex: none; width: 16px; height: 16px; accent-color: #8a7d4f; }
 .extension-delete { visibility: visible; }
 #setting-extension-pick { margin-top: 4px; }
+
+/* Chromeウェブストア対応判定バッジ（透明オーバーレイ） */
+body.webstore-badge-overlay { background: transparent; display: block; margin: 0; overflow: hidden; }
+#webstore-badge {
+  box-sizing: border-box;
+  width: 300px;
+  background: #fffdf4;
+  color: #4a3f14;
+  border: 1.5px solid #4a3f14;
+  border-radius: 18px;
+  padding: 10px 14px;
+  font: 13px/1.5 sans-serif;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+}
+#webstore-badge[hidden] { display: none; }
+.webstore-badge-head { display: flex; align-items: center; gap: 8px; }
+.webstore-badge-head-strong { font-weight: 700; }
+.webstore-badge-estimate { font-weight: 400; font-size: 11px; color: #8a7d4f; }
+.webstore-badge-reasons { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
+.webstore-badge-note { margin-top: 6px; font-size: 12px; color: #777; }
+.webstore-badge-button {
+  margin-top: 10px;
+  width: 100%;
+  padding: 7px 14px;
+  cursor: pointer;
+  background: #fbeec0;
+  color: #4a3f14;
+  border: 1.5px solid #4a3f14;
+  border-radius: 999px;
+  font: 13px sans-serif;
+}
+.webstore-badge-button:disabled { opacity: 0.6; cursor: default; }
