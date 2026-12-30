@@ -1,0 +1,29 @@
+name: Crash report
+description: Report a tamago crash after checking the generated details
+title: "[Crash] "
+labels: ["bug", "crash"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Remove private information, browsing URLs, cookies, and credentials
+        before submitting. Do not use this form for security vulnerabilities.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Paste the generated anonymous environment block here.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: What happened?
+      description: Describe what you were doing and how to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional information
+      description: Include only non-sensitive logs or screenshots.

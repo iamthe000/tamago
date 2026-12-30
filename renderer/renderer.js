@@ -1109,6 +1109,9 @@ settingEls.animations.addEventListener('change', () => {
 document.getElementById('setting-extension-pick').addEventListener('click', () => {
   api.pickExtension();
 });
+document.getElementById('setting-crash-issue').addEventListener('click', () => {
+  api.openCrashIssue();
+});
 settingEls.extensionsInIncognito.addEventListener('change', () => {
   api.updateSettings({ extensionsInIncognito: settingEls.extensionsInIncognito.checked });
 });

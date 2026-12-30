@@ -13,6 +13,7 @@ const { createExtensionHost } = require('./extension-host');
 const { PIP_TOGGLE_SOURCE } = require('./pip');
 const { sanitizeExtensionEntries } = require('./extensions');
 const { sanitizeTranslateLang } = require('./translate');
+const { createCrashReporter } = require('./crash-reporter');
 const { webstoreDetailId } = require('./webstore');
 const {
   boundsEqual,
@@ -141,6 +142,8 @@ const DEFAULT_SETTINGS = {
   extensionsInIncognito: false,
   // Chromeウェブストアの詳細ページに「tamago対応」判定バッジを出す。既定オン
   webstoreBadge: true,
+  // GitHub Issueに引き継ぐクラッシュ報告機能の状態。
+  crashReports: false,
   // 内蔵翻訳の翻訳先言語。既定は日本語
   translateLang: 'ja',
 };
@@ -196,6 +199,7 @@ function sanitizeSettings(raw) {
   out.animations = src.animations !== false;
   out.extensionsInIncognito = Boolean(src.extensionsInIncognito);
   out.webstoreBadge = src.webstoreBadge !== false;
+  out.crashReports = Boolean(src.crashReports);
   out.translateLang = sanitizeTranslateLang(src.translateLang);
   return out;
 }
@@ -249,6 +253,8 @@ let typingBest = null; // タイピングゲームのベスト { score, accuracy
 let extensions = [];
 const downloadItems = new Map(); // id -> { item, ctx, entry }
 let nextDataId = 1;
+let crashReporterHost = null;
+let e2eReadyReported = false;
 
 
 function loadData() {
@@ -2793,6 +2799,11 @@ ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   sendState(ctx);
   sendDataStateTo(ctx);
   sendMaximized(ctx);
+  if (process.env.TAMAGO_E2E === '1' && !e2eReadyReported) {
+    e2eReadyReported = true;
+    console.log('[tamago-e2e] ui-ready');
+    setTimeout(() => app.quit(), 100);
+  }
 }));
 ipcMain.on('ui:panel', (event, open) => withCtx(event, (ctx) => {
   ctx.sidePanelOpen = Boolean(open);
@@ -3277,6 +3288,10 @@ ipcMain.on('ui:webstore-badge-height', (event, height) => {
 });
 ipcMain.on('update:check', (event) => withCtx(event, () => checkForUpdates()));
 ipcMain.on('update:restart', (event) => withCtx(event, () => restartToUpdate()));
+ipcMain.on('crash:open-issue', (event) => withCtx(event, (ctx) => {
+  if (!crashReporterHost || !ctx.win || ctx.win.isDestroyed()) return;
+  shell.openExternal(crashReporterHost.issueUrl()).catch(() => {});
+}));
 
 // ---------- 内部ページ（tamago://）用IPC ----------
 // 送信元が tamago:// を表示中のタブのメインフレームであることを毎回確認する。
@@ -3520,6 +3535,8 @@ app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   configureWebAuthnIfAvailable();
   loadData();
+  crashReporterHost = createCrashReporter({ app, getSettings: () => settings, diag });
+  crashReporterHost.start();
   setupSessionHandlers(session.defaultSession, null);
   // 拡張は最初のページ読み込み前に読み込んでおく（content scriptのため）。
   // 壊れた拡張で起動が止まらないよう、待ち時間に上限を付ける。

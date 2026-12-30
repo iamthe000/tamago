@@ -86,6 +86,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   devToolsBarResize: (payload) => ipcRenderer.send('ui:devtools-bar-resize', payload),
   checkForUpdates: () => ipcRenderer.send('update:check'),
   restartToUpdate: () => ipcRenderer.send('update:restart'),
+  openCrashIssue: () => ipcRenderer.send('crash:open-issue'),
 
   onState: (callback) => ipcRenderer.on('tabs:state', (_event, state) => callback(state)),
   onDataState: (callback) => ipcRenderer.on('data:state', (_event, state) => callback(state)),

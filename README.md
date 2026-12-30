@@ -34,7 +34,7 @@ Windows ならインストーラー版が簡単。
 
 ### npm 版
 
-Node.js が必要。GitHub から直接インストールできる。
+Node.js 22.12以降が必要。GitHub から直接インストールできる。
 
 ```
 npm install -g --allow-git=root --allow-scripts=electron github:iamthe000/tamago
@@ -209,7 +209,27 @@ WSL2 ではプロジェクトは `/mnt/c/` ではなく WSL 側のホームに�
 フォルダに JSON で保存する。JSON が壊れていたら `.bak` に退避してから
 初期値で起動する。多重起動はせず、2回目の起動では既存ウィンドウを前面化する。
 
-ロジックの検証は `npm test`（タイピング判定とアドレスバー判定）。
+ロジックの検証は `npm test`。Electronの起動・Renderer準備完了までのスモークテストは
+`npm run test:e2e`、まとめて実行する場合は `npm run test:all`。
+
+## 対応プラットフォームと配布
+
+GitHub Actionsからタグを push すると、次のパッケージを作成してGitHub Releaseへ添付する。
+
+- Windows：NSISインストーラー（x64）
+- macOS：DMG / ZIP（x64・arm64）
+- Linux：AppImage / DEB（x64）
+
+macOSとWindowsのコード署名は証明書をGitHub ActionsのSecretsに設定したリリースで有効になる。
+署名情報がない開発ビルドは、OSの警告が出たり、macOSでNotarizationされなかったりする。
+詳しい手順は [RELEASE.md](RELEASE.md) を参照。
+
+## クラッシュ報告
+
+ElectronのCrashpadでクラッシュ情報をローカルに記録する。設定画面の「GitHub Issueを作成する」から、
+アプリ版・OS・Electron版などの匿名化情報を入力済みのGitHub Issue画面へ渡せる。
+投稿前に内容を確認・編集でき、閲覧URLやクラッシュダンプをバックグラウンド送信しない。
+脆弱性の報告は公開Issueではなく [SECURITY.md](SECURITY.md) の手順を使う。
 
 アイコンはすべてSVGで描いている（絵文字は使わない）。
 
@@ -274,9 +294,8 @@ https（またはlocalhost）のオリジンに限って許可している。
 現在の環境での対応状況は `tamago://about` に表示する。動作確認用の
 テストページ（webauthn.io）へのリンクもそこにある。
 
-Electronのバージョンは現在 `^33.0.0`。
-macOS対応のために42以降へ上げる場合は、メジャーバージョンを跨ぐ互換性
-確認（破壊的変更の洗い出しと実機確認）が別途必要。
+Electronのバージョンは現在 `^45.8.3`。Electronを更新するときは、メジャーバージョンを跨ぐ互換性
+確認（破壊的変更の洗い出しと各OSでの実機確認）を行う。
 
 ## 構成
 

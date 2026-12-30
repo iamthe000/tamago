@@ -9,40 +9,58 @@ permissions:
   contents: write
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            command: npx electron-builder --win nsis --publish never
+          - os: macos-latest
+            platform: mac
+            command: npx electron-builder --mac dmg zip --publish never
+          - os: ubuntu-latest
+            platform: linux
+            command: npx electron-builder --linux AppImage deb --publish never
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: アイコンを生成
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build icon
+        if: matrix.platform == 'win'
+        shell: bash
         run: |
-          pip install pillow
+          python -m pip install pillow
           python scripts/make-icon.py
-
-      - name: 依存パッケージをインストール
-        run: npm install
-
-      - name: electronをdevDependenciesへ移す
-        run: |
-          npm pkg delete dependencies.electron
-          npm pkg set "devDependencies.electron=^33.0.0"
-
-      - name: Windowsインストーラーを作成
-        run: npx electron-builder --win nsis --publish never
-
-      - name: GitHub Releaseに添付
-        uses: softprops/action-gh-release@v2
+      - name: Build packages
+        run: ${{ matrix.command }}
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
-            dist/tamago-Setup-*.exe
-            dist/latest.yml
-            dist/*.blockmap
+          name: tamago-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
           generate_release_notes: true
