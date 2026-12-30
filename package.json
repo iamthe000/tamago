@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/typing.test.js tests/normalize-input.test.js tests/webauthn.test.js tests/update-guard.test.js tests/address-suggest.test.js tests/zoom.test.js tests/window-bounds.test.js",
+    "test": "node --test tests/typing.test.js tests/normalize-input.test.js tests/webauthn.test.js tests/update-guard.test.js tests/address-suggest.test.js tests/zoom.test.js tests/window-bounds.test.js tests/pip.test.js",
     "icon": "python3 scripts/make-icon.py",
     "dist": "electron-builder --win nsis",
     "dist:dir": "electron-builder --dir"
@@ -28,7 +28,8 @@
     "pages/",
     "README.md",
     "zoom.js",
-    "window-bounds.js"
+    "window-bounds.js",
+    "pip.js"
   ],
   "dependencies": {
     "electron": "^33.0.0",
@@ -54,7 +55,8 @@
       "webauthn-win.js",
       "update-guard.js",
       "zoom.js",
-      "window-bounds.js"
+      "window-bounds.js",
+      "pip.js"
     ],
     "directories": {
       "buildResources": "build",

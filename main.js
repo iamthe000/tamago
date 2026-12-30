@@ -5,6 +5,7 @@ const { pathToFileURL } = require('url');
 const { shimSource: passkeyShimSource } = require('./webauthn-shim');
 const { installerSizeBytes, requiredStorage, evaluateStorage } = require('./update-guard');
 const { nextWheelZoom } = require('./zoom');
+const { PIP_TOGGLE_SOURCE } = require('./pip');
 const {
   boundsEqual,
   maximizedBoundsFor: maximizedBoundsForDisplays,
@@ -618,6 +619,8 @@ function sendState(ctx) {
     canGoBack: canGoBack(wc),
     canGoForward: canGoForward(wc),
     loading: active ? active.loading : false,
+    hasVideo: Boolean(active && active.hasVideo),
+    pipActive: Boolean(active && active.pipActive),
   });
 }
 
@@ -1360,7 +1363,13 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
     sendState(ctx);
     saveSession(ctx);
   };
-  wc.on('did-navigate', onNavigate);
+  wc.on('did-navigate', (event, targetUrl) => {
+    // フル遷移では動画の有無は仕切り直し（新しいpreloadが報告し直す）。
+    // SPA内遷移では動画が残ることがあるのでリセットしない
+    tab.hasVideo = false;
+    tab.pipActive = false;
+    onNavigate(event, targetUrl);
+  });
   wc.on('did-navigate-in-page', onNavigate);
   wc.on('did-start-loading', () => {
     if (!alive()) return;
@@ -1594,6 +1603,8 @@ function createTab(ctx, url, { activate = true, lazy = false, title = '', favico
     lastHistoryUrl: '',
     internalRetryCount: 0,
     zoomFactor: null, // 手動ズーム倍率（nullは既定ズーム）
+    hasVideo: false, // PiPボタンを出すかどうか（preloadが報告）
+    pipActive: false,
     crashCount: 0,
     lastCrashAt: 0,
   };
@@ -1723,7 +1734,10 @@ function sleepTab(ctx, tab) {
   if (!tab.view || tab.id === ctx.activeTabId) return;
   if (tab.loading) return;
   if (tab.view.webContents.isCurrentlyAudible()) return; // 音が鳴っているタブは休ませない
+  if (tab.pipActive) return; // PiP表示中のタブも休ませない
   tab.pendingUrl = tab.url;
+  tab.hasVideo = false;
+  tab.pipActive = false;
   tab.sleeping = true;
   const view = tab.view;
   tab.view = null;
@@ -1763,6 +1777,35 @@ function setTabZoom(ctx, tab, factor) {
       defaultPercent: Math.round(settings.defaultZoom * 100),
       isDefault: tab.zoomFactor === null,
     });
+  }
+}
+
+// ---------- ピクチャーインピクチャー ----------
+// トップバーのPiPボタン／Alt+Pから、再生中（なければ一番大きい）動画を
+// PiP表示する。iframe内の動画にも届くよう全フレームで試す。
+// executeJavaScriptの第2引数でユーザー操作として実行する
+// （requestPictureInPictureはユーザー操作が要る）。
+async function togglePictureInPicture(ctx) {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (!active || !active.view || active.view.webContents.isDestroyed()) return;
+  const wc = active.view.webContents;
+  const frames = wc.mainFrame ? wc.mainFrame.framesInSubtree : [wc.mainFrame];
+  let result = 'none';
+  for (const frame of frames) {
+    if (!frame) continue;
+    try {
+      result = await frame.executeJavaScript(PIP_TOGGLE_SOURCE, true);
+    } catch {
+      result = 'error:execute';
+    }
+    if (result === 'entered' || result === 'exited') break;
+  }
+  if (result === 'entered' || result === 'exited') {
+    active.pipActive = result === 'entered';
+    sendState(ctx);
+  } else if (ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('ui:toast',
+      result === 'none' ? '再生できる動画が見つかりませんでした' : 'PiP表示できませんでした');
   }
 }
 
@@ -1847,6 +1890,9 @@ function attachShortcuts(ctx, wc) {
       const ids = [...ctx.tabs.keys()];
       const target = key === '9' ? ids[ids.length - 1] : ids[Number(key) - 1];
       if (target !== undefined) activateTab(ctx, target);
+    } else if (input.alt && !mod && key === 'p') {
+      event.preventDefault();
+      togglePictureInPicture(ctx);
     } else if (input.alt && key === 'arrowleft') {
       event.preventDefault();
       const active = activeTab();
@@ -2023,13 +2069,15 @@ function setupSessionHandlers(ses, fixedCtx) {
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const requestingUrl = (details && details.requestingUrl)
       || (wc && !wc.isDestroyed() ? wc.getURL() : '');
-    callback(webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(requestingUrl));
+    callback(permission === 'picture-in-picture'
+      || (webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(requestingUrl)));
   });
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const origin = requestingOrigin
       || (details && details.requestingUrl)
       || (wc && !wc.isDestroyed() ? wc.getURL() : '');
-    return webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(origin);
+    return permission === 'picture-in-picture'
+      || (webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(origin));
   });
   if (ses.setDisplayMediaRequestHandler) {
     ses.setDisplayMediaRequestHandler((_request, callback) => callback({}));
@@ -2783,6 +2831,24 @@ ipcMain.on('tab:wheel-zoom', (event, deltaY) => {
     }
   }
 });
+// 動画の有無・PiP状態（タブ用preloadから）。送信元が実在するタブの
+// WebContentsであることを確認する（iframe内動画の報告も受ける）
+ipcMain.on('tab:video-state', (event, state) => {
+  for (const ctx of windows) {
+    const tab = [...ctx.tabs.values()].find(
+      (t) => t.view && t.view.webContents === event.sender,
+    );
+    if (tab) {
+      tab.hasVideo = Boolean(state && state.hasVideo);
+      tab.pipActive = Boolean(state && state.pipActive);
+      if (tab.id === ctx.activeTabId) sendState(ctx);
+      return;
+    }
+  }
+});
+ipcMain.on('nav:toggle-pip', (event) => withCtx(event, (ctx) => {
+  togglePictureInPicture(ctx);
+}));
 ipcMain.on('ui:tab-menu-open', (event, tabId, x, y) => withCtx(event, (ctx) => {
   openTabMenu(ctx, tabId, x, y);
 }));

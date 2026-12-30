@@ -733,6 +733,7 @@ body.sidebar-collapsed .tab-close { display: none; }
   justify-content: center;
 }
 #top-icons button:hover { background: color-mix(in srgb, var(--topbar-ink) 18%, transparent); }
+#top-icons button[hidden] { display: none; }
 #top-icons button.active {
   background: var(--bg);
   color: var(--title-ink);

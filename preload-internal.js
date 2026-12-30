@@ -60,3 +60,44 @@ if (process.platform === 'win32' && isTopFrame
     invoke: (payload) => ipcRenderer.invoke('passkey:invoke', payload),
   });
 }
+
+// 動画のあるページではトップバーにPiPボタンを出すため、動画の有無と
+// PiP中かどうかをメインプロセスへ知らせる。APIは公開しない。
+// SPA内遷移（YouTube等）でも追従するよう、DOM変化と定期確認の両方で見る。
+if (location.protocol === 'http:' || location.protocol === 'https:'
+  || location.protocol === 'file:') {
+  let lastVideoState = '';
+  const reportVideoState = () => {
+    try {
+      const hasVideo = [...document.querySelectorAll('video')].some((v) => {
+        const rect = v.getBoundingClientRect();
+        return v.readyState >= 1 && v.videoWidth > 0
+          && rect.width >= 120 && rect.height >= 68;
+      });
+      const state = `${hasVideo ? 1 : 0}:${document.pictureInPictureElement ? 1 : 0}`;
+      if (state !== lastVideoState) {
+        lastVideoState = state;
+        ipcRenderer.send('tab:video-state', {
+          hasVideo,
+          pipActive: Boolean(document.pictureInPictureElement),
+        });
+      }
+    } catch { /* 遷移直後等は無視 */ }
+  };
+  const startVideoWatch = () => {
+    reportVideoState();
+    setInterval(reportVideoState, 1000);
+    if (document.documentElement) {
+      new MutationObserver(reportVideoState)
+        .observe(document.documentElement, { childList: true, subtree: true });
+    }
+    for (const type of ['play', 'pause', 'enterpictureinpicture', 'leavepictureinpicture']) {
+      document.addEventListener(type, reportVideoState, true);
+    }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startVideoWatch, { once: true });
+  } else {
+    startVideoWatch();
+  }
+}

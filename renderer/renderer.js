@@ -288,6 +288,13 @@ function renderTabs(state) {
   reloadButton.classList.toggle('loading', state.loading);
   reloadButton.title = state.loading ? '読み込みを中止' : '再読み込み (Ctrl+R)';
   reloadButton.dataset.loading = state.loading ? '1' : '';
+  // 動画のあるページでだけPiPボタンを出す
+  const pipButton = document.getElementById('icon-pip');
+  pipButton.hidden = !state.hasVideo;
+  pipButton.classList.toggle('active', Boolean(state.pipActive));
+  pipButton.title = state.pipActive
+    ? 'ピクチャーインピクチャーを終了 (Alt+P)'
+    : 'ピクチャーインピクチャー (Alt+P)';
   renderBookmarkToggle();
 }
 
@@ -1081,6 +1088,7 @@ api.onFindResult(({ active, total }) => {
 document.getElementById('new-tab').addEventListener('click', () => api.createTab());
 document.getElementById('new-incognito').addEventListener('click', () => api.newIncognitoWindow());
 document.getElementById('home').addEventListener('click', () => api.home());
+document.getElementById('icon-pip').addEventListener('click', () => api.togglePip());
 backButton.addEventListener('click', () => api.back());
 forwardButton.addEventListener('click', () => api.forward());
 reloadButton.addEventListener('click', () => {
