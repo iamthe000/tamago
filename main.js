@@ -2723,6 +2723,11 @@ async function showAddressSuggest(ctx, payload) {
     bgColor: settings.bgColor,
     activeTabColor: settings.activeTabColor,
   });
+  // WebContentsViewを最前面へ追加すると、Electronの環境によっては
+  // 候補Viewへキーボードフォーカスが移る。入力中のアドレスバーへ戻す。
+  if (ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('ui:focus-address');
+  }
 }
 
 function hideAddressSuggest(ctx, notifyUi = false) {
