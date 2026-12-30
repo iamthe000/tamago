@@ -186,9 +186,27 @@ function isSafeEntryName(name) {
   return !normalized.split('/').includes('..');
 }
 
+// Chromeウェブストアの拡張詳細ページURLから拡張IDを取り出す。
+// 実URLは /detail/<名前スラッグ>/<32文字ID>（名前なし・末尾スラッシュ・
+// クエリ付きもある）。詳細ページでなければ ''。
+function webstoreDetailId(urlString) {
+  let url;
+  try {
+    url = new URL(String(urlString || ''));
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'https:' || url.hostname !== 'chromewebstore.google.com') {
+    return '';
+  }
+  const match = /^\/detail\/(?:[^/]+\/)?([a-p]{32})(?:\/|$)/.exec(url.pathname);
+  return match ? match[1] : '';
+}
+
 module.exports = {
   assessManifest,
   isValidExtensionId,
+  webstoreDetailId,
   crxZipOffset,
   readZipEntries,
   extractZipEntry,

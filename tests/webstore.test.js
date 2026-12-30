@@ -10,6 +10,7 @@ const {
   readZipEntries,
   extractZipEntry,
   isSafeEntryName,
+  webstoreDetailId,
 } = require('../webstore');
 
 test('判定: 素朴な拡張は動きそう、DNRは難しそう、履歴系は一部制限', () => {
@@ -94,4 +95,26 @@ test('zip slipになる名前を弾く', () => {
   assert.equal(isSafeEntryName('../evil.js'), false);
   assert.equal(isSafeEntryName('/abs.js'), false);
   assert.equal(isSafeEntryName('C:\\evil.js'), false);
+});
+
+test('ウェブストア詳細ページURLから拡張IDを取り出す', () => {
+  const id = 'cjpalhdlnbpafiamejdnhcphjbkeiagm';
+  assert.equal(webstoreDetailId(
+    `https://chromewebstore.google.com/detail/ublock-origin/${id}`), id);
+  assert.equal(webstoreDetailId(
+    `https://chromewebstore.google.com/detail/${id}`), id);
+  assert.equal(webstoreDetailId(
+    `https://chromewebstore.google.com/detail/ublock-origin/${id}?hl=ja`), id);
+  assert.equal(webstoreDetailId(
+    `https://chromewebstore.google.com/detail/ublock-origin/${id}/`), id);
+  // 詳細ページ以外・他ホスト・httpは対象外
+  assert.equal(webstoreDetailId('https://chromewebstore.google.com/'), '');
+  assert.equal(webstoreDetailId(
+    'https://chromewebstore.google.com/search/ublock'), '');
+  assert.equal(webstoreDetailId(
+    `https://example.com/detail/ublock-origin/${id}`), '');
+  assert.equal(webstoreDetailId(
+    `http://chromewebstore.google.com/detail/ublock-origin/${id}`), '');
+  assert.equal(webstoreDetailId(''), '');
+  assert.equal(webstoreDetailId('not a url'), '');
 });

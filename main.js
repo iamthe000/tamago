@@ -14,6 +14,7 @@ const {
 const {
   assessManifest,
   isValidExtensionId,
+  webstoreDetailId,
   crxZipOffset,
   readZipEntries,
   extractZipEntry,
@@ -1168,6 +1169,7 @@ function layout(ctx) {
     width: Math.max(0, width - x - OUTER_MARGIN - PANEL_BORDER_INSET),
     height: Math.max(0, height - y - OUTER_MARGIN - PANEL_BORDER_INSET),
   });
+  positionWebstoreBadge(ctx);
 }
 
 function stopFind(ctx, tab) {
@@ -1393,6 +1395,9 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
       setTabFavicons(tab, [EGG_FAVICON]);
     }
     recordHistory(ctx, tab);
+    // ウェブストア判定バッジはアクティブタブのURLに追従する
+    // （SPA内遷移の did-navigate-in-page もここを通る）
+    if (tab.id === ctx.activeTabId) updateWebstoreBadge(ctx);
     // 遷移したらページ内検索の件数表示は無効になる
     if (tab.id === ctx.activeTabId && ctx.win && !ctx.win.isDestroyed()) {
       ctx.win.webContents.send('find:result', { active: 0, total: 0 });
@@ -1417,6 +1422,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
     if (!alive()) return;
     tab.loading = false;
     tab.url = wc.getURL();
+    if (tab.id === ctx.activeTabId) updateWebstoreBadge(ctx);
     // linkタグが無くてイベントが来なかったサイト向けのフォールバック
     if (!tab.favicons || tab.favicons.length === 0) {
       const fallback = fallbackFaviconUrl(tab.url);
@@ -1585,10 +1591,12 @@ function attachActiveView(ctx) {
   layout(ctx);
   // メニュー／補完候補の表示中ならオーバーレイを最前面に戻す
   // （コンテンツに埋もれさせない）
-  for (const overlay of [ctx.addressSuggestView, ctx.tabMenuView]) {
+  for (const overlay of [ctx.webstoreBadgeView, ctx.addressSuggestView, ctx.tabMenuView]) {
     const showing = overlay === ctx.tabMenuView
       ? ctx.tabMenuTargetId !== null
-      : ctx.addressSuggestOpen;
+      : overlay === ctx.webstoreBadgeView
+        ? Boolean(ctx.webstoreBadgeId)
+        : ctx.addressSuggestOpen;
     if (showing && overlay && children.includes(overlay)
       && children[children.length - 1] !== overlay) {
       ctx.win.contentView.removeChildView(overlay);
@@ -1608,6 +1616,7 @@ function activateTab(ctx, id) {
   ctx.activeTabId = id;
   tab.lastActiveAt = Date.now();
   attachActiveView(ctx); // 遅延読み込み・休止タブはここで読み込む
+  updateWebstoreBadge(ctx);
   // 読み込みが始まっておらず about:blank のままなら読み直す
   const wc = tab.view && tab.view.webContents;
   if (wc && !tab.loading && !tab.pendingUrl) {
@@ -2013,21 +2022,20 @@ async function webstoreAdd(ctx, id) {
   return { ok: !(entry && entry.error), alreadyAdded: true };
 }
 
-// バッジ用IPCの送信元確認。ウェブストアのトップフレームだけ受ける。
-function webstoreCtxFromSender(event) {
+// バッジ用IPCの送信元確認。判定バッジのオーバーレイViewだけ受ける。
+// （ページ側からは呼べない。表示中の拡張ID以外も受けない）
+function webstoreCtxFromSender(event, id) {
   const sender = event && event.sender;
   if (!sender || sender.isDestroyed()) return null;
   if (!event.senderFrame || event.senderFrame !== sender.mainFrame) return null;
-  let url;
-  try {
-    url = new URL(event.senderFrame.url);
-  } catch {
-    return null;
+  for (const ctx of windows) {
+    if (ctx.webstoreBadgeView
+      && !ctx.webstoreBadgeView.webContents.isDestroyed()
+      && ctx.webstoreBadgeView.webContents === sender) {
+      return ctx.webstoreBadgeId && ctx.webstoreBadgeId === id ? ctx : null;
+    }
   }
-  if (url.protocol !== 'https:' || url.hostname !== 'chromewebstore.google.com') {
-    return null;
-  }
-  return ctxFromWebContents(sender);
+  return null;
 }
 
 // ---------- 開発者ツール ----------
@@ -2855,6 +2863,9 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     addressSuggestView: null, // アドレスバー補完の透明オーバーレイ
     addressSuggestOpen: false,
     addressSuggestGeneration: 0,
+    webstoreBadgeView: null, // ウェブストア判定バッジの透明オーバーレイ
+    webstoreBadgeId: '', // 表示中の拡張ID（''なら非表示）
+    webstoreBadgeHeight: 64,
     closedTabs: [],
     downloads: [], // シークレット用（メモリ上だけ）
     pseudoMaximized: false,
@@ -2913,7 +2924,7 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     layout(ctx);
     sendMaximized(ctx);
   });
-  ctx.win.on('resize', () => { closeTabMenu(ctx); trackWindowBounds(ctx); });
+  ctx.win.on('resize', () => { closeTabMenu(ctx); trackWindowBounds(ctx); positionWebstoreBadge(ctx); });
   ctx.win.on('move', () => { closeTabMenu(ctx); trackWindowBounds(ctx); });
   ctx.win.on('blur', () => { closeTabMenu(ctx); hideAddressSuggest(ctx, true); });
   ctx.win.on('restore', () => { attachActiveView(ctx); sendMaximized(ctx); });
@@ -2992,6 +3003,116 @@ function reloadTab(ctx, tab, { ignoreCache = false } = {}) {
   } else {
     wc.reload();
   }
+}
+
+// Chromeウェブストア対応判定バッジは、コンテンツViewの右下に重ねる
+// 透明オーバーレイViewで出す。以前はタブ用preloadがページDOMへ
+// 注入していたが、ウェブストア側のCSP／Trusted Typesで弾かれて
+// 実機で表示されなかったため廃止した。メイン部分は押し込まない。
+const WEBSTORE_BADGE_WIDTH = 300;
+const WEBSTORE_BADGE_MARGIN = 16;
+
+function ensureWebstoreBadgeView(ctx) {
+  if (ctx.webstoreBadgeView && !ctx.webstoreBadgeView.webContents.isDestroyed()) {
+    return ctx.webstoreBadgeView;
+  }
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      ...(ctx.partition ? { partition: ctx.partition } : {}),
+    },
+  });
+  view.setBackgroundColor('#00000000');
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (event, targetUrl) => {
+    if (!targetUrl.startsWith('file://')) event.preventDefault();
+  });
+  ctx.webstoreBadgeView = view;
+  ctx.webstoreBadgeReady = wc.loadFile(
+    path.join(__dirname, 'renderer', 'webstore-badge.html'),
+  ).catch((error) => {
+    diag('webstore-badge-load-failed', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+  });
+  return view;
+}
+
+// バッジViewをコンテンツ右下に置く。表示中でなければ何もしない。
+function positionWebstoreBadge(ctx) {
+  if (!ctx || !ctx.webstoreBadgeId || !ctx.win || ctx.win.isDestroyed()
+    || !ctx.webstoreBadgeView
+    || ctx.webstoreBadgeView.webContents.isDestroyed()) return;
+  const [width, height] = ctx.win.getContentSize();
+  const badgeHeight = Math.min(
+    Math.max(40, ctx.webstoreBadgeHeight || 64),
+    Math.max(40, height - TITLEBAR_HEIGHT - TOPBAR_HEIGHT - WEBSTORE_BADGE_MARGIN),
+  );
+  ctx.webstoreBadgeView.setBounds({
+    x: Math.max(0, width - OUTER_MARGIN - PANEL_BORDER_INSET
+      - WEBSTORE_BADGE_MARGIN - WEBSTORE_BADGE_WIDTH),
+    y: Math.max(TITLEBAR_HEIGHT + TOPBAR_HEIGHT,
+      height - OUTER_MARGIN - PANEL_BORDER_INSET
+        - WEBSTORE_BADGE_MARGIN - badgeHeight),
+    width: WEBSTORE_BADGE_WIDTH,
+    height: badgeHeight,
+  });
+}
+
+function hideWebstoreBadge(ctx, reason) {
+  if (!ctx) return;
+  if (ctx.webstoreBadgeId) {
+    diag('webstore-badge-hide', { reason: reason || 'unknown' });
+  }
+  ctx.webstoreBadgeId = '';
+  if (ctx.win && !ctx.win.isDestroyed() && ctx.webstoreBadgeView
+    && ctx.win.contentView.children.includes(ctx.webstoreBadgeView)) {
+    ctx.win.contentView.removeChildView(ctx.webstoreBadgeView);
+  }
+}
+
+// アクティブタブのURL・設定・シークレット状態からバッジ表示を決める。
+// 判定取得が失敗してもバッジ自体は「判定できません」で残す
+// （オーバーレイ側がその表示を担当する）。
+async function updateWebstoreBadge(ctx) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  const active = ctx.tabs.get(ctx.activeTabId);
+  const url = active ? (active.errorUrl || active.url || '') : '';
+  const id = webstoreDetailId(url);
+  if (!id) {
+    hideWebstoreBadge(ctx, 'not-detail-page');
+    return;
+  }
+  if (ctx.incognito) {
+    hideWebstoreBadge(ctx, 'incognito');
+    return;
+  }
+  if (!settings.webstoreBadge) {
+    hideWebstoreBadge(ctx, 'setting-off');
+    return;
+  }
+  if (id === ctx.webstoreBadgeId && ctx.webstoreBadgeView
+    && ctx.win.contentView.children.includes(ctx.webstoreBadgeView)) {
+    positionWebstoreBadge(ctx);
+    return; // 同じ拡張を表示中
+  }
+  const view = ensureWebstoreBadgeView(ctx);
+  ctx.webstoreBadgeId = id;
+  ctx.webstoreBadgeHeight = 64; // 判定中表示の高さから始める
+  const children = ctx.win.contentView.children;
+  if (children.includes(view)) ctx.win.contentView.removeChildView(view);
+  ctx.win.contentView.addChildView(view); // コンテンツより前面へ
+  positionWebstoreBadge(ctx);
+  diag('webstore-badge-show', { id });
+  await ctx.webstoreBadgeReady;
+  // 読み込み待ちの間に別ページへ移っていたら送らない
+  if (ctx.webstoreBadgeId !== id || !ctx.win || ctx.win.isDestroyed()
+    || view.webContents.isDestroyed()) return;
+  view.webContents.send('webstore-badge:init', { id });
 }
 
 // メニューはコンテンツViewの上に重ねる透明オーバーレイViewで出す。
@@ -3492,6 +3613,7 @@ function applySettings({ zoomChanged = false } = {}) {
       }
     }
     refitPseudoMaximize(ctx);
+    updateWebstoreBadge(ctx);
   }
   sendDataState(true);
 }
@@ -3580,7 +3702,7 @@ ipcMain.on('extensions:open-popup', (event, extPath) => withCtx(event, (ctx) => 
   openExtensionPopup(ctx, String(extPath || '')).catch(() => {});
 }));
 ipcMain.handle('webstore:assess', async (event, id) => {
-  const ctx = webstoreCtxFromSender(event);
+  const ctx = webstoreCtxFromSender(event, String(id || ''));
   // シークレットではバッジ自体を出さない（判定通信もしない）
   if (!ctx || ctx.incognito || !settings.webstoreBadge) return { ok: false, reason: 'disabled' };
   try {
@@ -3593,7 +3715,7 @@ ipcMain.handle('webstore:assess', async (event, id) => {
   }
 });
 ipcMain.handle('webstore:add', async (event, id) => {
-  const ctx = webstoreCtxFromSender(event);
+  const ctx = webstoreCtxFromSender(event, String(id || ''));
   if (!ctx || ctx.incognito || !settings.webstoreBadge) return { ok: false, reason: 'disabled' };
   try {
     return await webstoreAdd(ctx, String(id || ''));
@@ -3603,6 +3725,24 @@ ipcMain.handle('webstore:add', async (event, id) => {
     });
     toast(ctx, 'tamagoに追加できませんでした');
     return { ok: false, reason: 'failed' };
+  }
+});
+// バッジの高さ報告を受けてオーバーレイViewを合わせる
+// （空き部分がページのクリックを奪わないように）
+ipcMain.on('ui:webstore-badge-height', (event, height) => {
+  const sender = event && event.sender;
+  if (!sender || sender.isDestroyed()) return;
+  for (const ctx of windows) {
+    if (ctx.webstoreBadgeView
+      && !ctx.webstoreBadgeView.webContents.isDestroyed()
+      && ctx.webstoreBadgeView.webContents === sender) {
+      const value = Math.round(Number(height) || 0);
+      if (value > 0 && value !== ctx.webstoreBadgeHeight) {
+        ctx.webstoreBadgeHeight = Math.min(value, 600);
+        positionWebstoreBadge(ctx);
+      }
+      return;
+    }
   }
 });
 ipcMain.on('update:check', (event) => withCtx(event, () => checkForUpdates()));
