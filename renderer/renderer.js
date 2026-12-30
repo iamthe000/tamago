@@ -1270,7 +1270,9 @@ api.onFocusAddress(() => {
 api.onRefocusAddress(() => {
   // 補完Viewがフォーカスを奪ったときだけ戻す。
   // select()はしない（入力中の文字列を次の1文字で置き換えないため）。
+  refocusingAddress = true;
   address.focus();
+  refocusingAddress = false;
 });
 api.onFocusFind(() => {
   findInput.focus();
@@ -1299,6 +1301,7 @@ let addressSuggestions = [];
 let addressSuggestIndex = -1;
 let addressSuggestOpen = false;
 let addressBlurTimer = null;
+let refocusingAddress = false;
 
 function closeAddressSuggest() {
   if (!addressSuggestOpen && addressSuggestions.length === 0) return;
@@ -1392,6 +1395,7 @@ address.addEventListener('input', () => {
 address.addEventListener('focus', () => {
   if (addressBlurTimer) clearTimeout(addressBlurTimer);
   addressBlurTimer = null;
+  if (refocusingAddress) return;
   address.select();
 });
 address.addEventListener('blur', () => {
