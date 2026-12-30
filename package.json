@@ -1,6 +1,6 @@
 {
   "name": "tamago",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "description": "tamago - 縦タブのシンプルなElectronブラウザ",
   "author": "iamthe000",
   "main": "main.js",
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/typing.test.js tests/normalize-input.test.js tests/webauthn.test.js tests/update-guard.test.js tests/address-suggest.test.js tests/zoom.test.js tests/window-bounds.test.js tests/pip.test.js tests/extensions.test.js tests/webstore.test.js",
+    "test": "node --test tests/typing.test.js tests/normalize-input.test.js tests/webauthn.test.js tests/update-guard.test.js tests/address-suggest.test.js tests/zoom.test.js tests/window-bounds.test.js tests/pip.test.js tests/extensions.test.js tests/webstore.test.js tests/translate.test.js",
     "icon": "python3 scripts/make-icon.py",
     "dist": "electron-builder --win nsis",
     "dist:dir": "electron-builder --dir"
@@ -31,7 +31,8 @@
     "window-bounds.js",
     "pip.js",
     "extensions.js",
-    "webstore.js"
+    "webstore.js",
+    "translate.js"
   ],
   "dependencies": {
     "electron": "^33.0.0",
@@ -60,7 +61,8 @@
       "window-bounds.js",
       "pip.js",
       "extensions.js",
-      "webstore.js"
+      "webstore.js",
+      "translate.js"
     ],
     "directories": {
       "buildResources": "build",

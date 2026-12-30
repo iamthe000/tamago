@@ -295,6 +295,17 @@ function renderTabs(state) {
   pipButton.title = state.pipActive
     ? 'ピクチャーインピクチャーを終了 (Alt+P)'
     : 'ピクチャーインピクチャー (Alt+P)';
+  // 翻訳ボタンはWebページでだけ出す（内部ページでは無効）。
+  // 外国語かどうかは判定せず常時出す（日本語ページを他言語へも訳せる）。
+  const translateButton = document.getElementById('icon-translate');
+  translateButton.hidden = !state.canTranslate;
+  translateButton.classList.toggle('active', state.translateState === 'on');
+  translateButton.classList.toggle('busy', state.translateState === 'busy');
+  translateButton.title = state.translateState === 'busy'
+    ? '翻訳しています…'
+    : state.translateState === 'on'
+      ? '原文に戻す'
+      : 'ページを翻訳';
   renderBookmarkToggle();
 }
 
@@ -767,6 +778,19 @@ function renderExtensions() {
       actions.appendChild(popupButton);
       main.appendChild(actions);
     }
+    const pinRow = document.createElement('label');
+    pinRow.className = 'extension-pin-row';
+    const pinToggle = document.createElement('input');
+    pinToggle.type = 'checkbox';
+    pinToggle.checked = Boolean(ext.pinned);
+    pinToggle.setAttribute('aria-label', `${ext.name}をバーに固定する`);
+    pinToggle.addEventListener('change', () => {
+      api.setExtensionPinned(ext.path, pinToggle.checked);
+    });
+    const pinLabel = document.createElement('span');
+    pinLabel.textContent = 'バーに固定';
+    pinRow.append(pinToggle, pinLabel);
+    main.appendChild(pinRow);
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.className = 'extension-toggle';
@@ -782,7 +806,80 @@ function renderExtensions() {
     li.append(main, toggle, del);
     list.appendChild(li);
   }
+  renderPinnedExtensions();
 }
+
+// ---------- トップバーの固定拡張アイコン ----------
+// 「バーに固定」した有効な拡張だけを右側に並べる。シークレットでは
+// シークレット有効化されている場合だけ。狭いウィンドウでは表示数を
+// 絞り、残りは「+N」ボタンから設定一覧へ誘導する（アドレスバーを
+// 圧迫しないため）。
+const PINNED_EGG_ICON =
+  '<svg class="pinned-egg" viewBox="0 0 24 30" aria-hidden="true">'
+  + '<path d="M12 1.5 C7 1.5 2.8 12 2.8 19 a9.2 9.2 0 0 0 18.4 0 '
+  + 'C21.2 12 17 1.5 12 1.5 Z" fill="#fffdf4" stroke="#4a3f14" stroke-width="1.6"/>'
+  + '<circle cx="12" cy="19" r="5" fill="#f6c453" stroke="#4a3f14" stroke-width="1.2"/></svg>';
+let openPinnedPath = '';
+
+function pinnedLimit() {
+  // ウィンドウ幅に応じて0〜8個。最小幅付近ではアイコンを出さず+Nだけ
+  return Math.max(0, Math.min(8, Math.floor((window.innerWidth - 980) / 34)));
+}
+
+function renderPinnedExtensions() {
+  const container = document.getElementById('pinned-extensions');
+  if (!container) return;
+  const settings = dataState.settings || {};
+  const pinned = (incognito && !settings.extensionsInIncognito)
+    ? []
+    : (dataState.extensions || []).filter(
+      (ext) => ext.pinned && ext.enabled && !ext.error,
+    );
+  container.replaceChildren();
+  const limit = pinnedLimit();
+  const visible = pinned.slice(0, limit);
+  for (const ext of visible) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'pinned-extension'
+      + (openPinnedPath === ext.path ? ' active' : '');
+    button.title = ext.title || ext.name;
+    if (!ext.popup) button.title += '（ポップアップなし）';
+    button.setAttribute('aria-label', ext.name);
+    if (ext.iconUrl) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = ext.iconUrl;
+      img.onerror = () => { button.innerHTML = PINNED_EGG_ICON; };
+      button.appendChild(img);
+    } else {
+      button.innerHTML = PINNED_EGG_ICON;
+    }
+    button.addEventListener('click', () => {
+      const rect = button.getBoundingClientRect();
+      openPinnedPath = openPinnedPath === ext.path ? '' : ext.path;
+      renderPinnedExtensions();
+      api.openPinnedExtension(ext.path, rect.left + rect.width / 2);
+    });
+    container.appendChild(button);
+  }
+  const hiddenCount = pinned.length - visible.length;
+  if (hiddenCount > 0) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'pinned-more';
+    more.textContent = `+${hiddenCount}`;
+    more.title = '固定した拡張が他にもあります（設定で確認）';
+    more.addEventListener('click', () => setPanel('settings'));
+    container.appendChild(more);
+  }
+}
+
+api.onExtensionPopupClosed(() => {
+  openPinnedPath = '';
+  renderPinnedExtensions();
+});
+window.addEventListener('resize', () => renderPinnedExtensions());
 
 // ---------- 設定 ----------
 // スライダーや色の連続変更はまとめて送る
@@ -862,6 +959,7 @@ const settingEls = {
   animations: document.getElementById('setting-animations'),
   extensionsInIncognito: document.getElementById('setting-extensions-incognito'),
   webstoreBadge: document.getElementById('setting-webstore-badge'),
+  translateLang: document.getElementById('setting-translate-lang'),
   homeUrl: document.getElementById('setting-home-url'),
 };
 
@@ -911,6 +1009,12 @@ function renderSettings() {
   if (settingEls.webstoreBadge && document.activeElement !== settingEls.webstoreBadge) {
     settingEls.webstoreBadge.checked = settings.webstoreBadge !== false;
   }
+  if (settingEls.translateLang
+    && document.activeElement !== settingEls.translateLang) {
+    settingEls.translateLang.value = settings.translateLang || 'ja';
+  }
+  // シークレット有効化の切替で固定アイコンの表示も変わる
+  renderPinnedExtensions();
   updateSettingValueLabels(settings);
 }
 
@@ -1011,6 +1115,25 @@ settingEls.extensionsInIncognito.addEventListener('change', () => {
 settingEls.webstoreBadge.addEventListener('change', () => {
   api.updateSettings({ webstoreBadge: settingEls.webstoreBadge.checked });
 });
+const TRANSLATE_LANGUAGES = [
+  ['ja', '日本語'], ['en', '英語'], ['zh-CN', '中国語（簡体字）'],
+  ['zh-TW', '中国語（繁体字）'], ['ko', '韓国語'], ['fr', 'フランス語'],
+  ['de', 'ドイツ語'], ['es', 'スペイン語'], ['pt', 'ポルトガル語'],
+  ['ru', 'ロシア語'], ['it', 'イタリア語'], ['id', 'インドネシア語'],
+  ['vi', 'ベトナム語'], ['th', 'タイ語'], ['ar', 'アラビア語'],
+  ['hi', 'ヒンディー語'],
+];
+if (settingEls.translateLang) {
+  for (const [code, label] of TRANSLATE_LANGUAGES) {
+    const option = document.createElement('option');
+    option.value = code;
+    option.textContent = label;
+    settingEls.translateLang.appendChild(option);
+  }
+  settingEls.translateLang.addEventListener('change', () => {
+    api.updateSettings({ translateLang: settingEls.translateLang.value });
+  });
+}
 settingEls.addressSuggest.addEventListener('change', () => {
   if (!settingEls.addressSuggest.checked) closeAddressSuggest();
   api.updateSettings({ addressSuggest: settingEls.addressSuggest.checked });
@@ -1153,6 +1276,7 @@ document.getElementById('new-tab').addEventListener('click', () => api.createTab
 document.getElementById('new-incognito').addEventListener('click', () => api.newIncognitoWindow());
 document.getElementById('home').addEventListener('click', () => api.home());
 document.getElementById('icon-pip').addEventListener('click', () => api.togglePip());
+document.getElementById('icon-translate').addEventListener('click', () => api.toggleTranslate());
 backButton.addEventListener('click', () => api.back());
 forwardButton.addEventListener('click', () => api.forward());
 reloadButton.addEventListener('click', () => {

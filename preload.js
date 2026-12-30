@@ -70,6 +70,20 @@ contextBridge.exposeInMainWorld('browserAPI', {
   setExtensionEnabled: (extPath, enabled) => ipcRenderer.send('extensions:set-enabled', extPath, Boolean(enabled)),
   removeExtension: (extPath) => ipcRenderer.send('extensions:remove', extPath),
   openExtensionPopup: (extPath) => ipcRenderer.send('extensions:open-popup', extPath),
+  setExtensionPinned: (extPath, pinned) => ipcRenderer.send('extensions:set-pinned', extPath, Boolean(pinned)),
+  openPinnedExtension: (extPath, centerX) => ipcRenderer.send(
+    'extensions:open-pinned', extPath, { centerX: Number(centerX) || 0 },
+  ),
+  onExtensionPopupClosed: (callback) => ipcRenderer.on('extension-popup:closed', () => callback()),
+  toggleTranslate: () => ipcRenderer.send('nav:toggle-translate'),
+  // オーバーレイ側で使う（ポップアップ外クリック・翻訳ポップアップ・DevToolsバー）
+  closeExtensionPopupOverlay: () => ipcRenderer.send('ui:extension-popup-close'),
+  onTranslatePopupInit: (callback) => ipcRenderer.on('translate-popup:init', (_event, init) => callback(init)),
+  closeTranslatePopup: () => ipcRenderer.send('ui:translate-popup-close'),
+  translatePopupHeight: (height) => ipcRenderer.send('ui:translate-popup-height', height),
+  onDevToolsBarInit: (callback) => ipcRenderer.on('devtools-bar:init', (_event, init) => callback(init)),
+  devToolsBarAction: (action) => ipcRenderer.send('ui:devtools-bar-action', action),
+  devToolsBarResize: (payload) => ipcRenderer.send('ui:devtools-bar-resize', payload),
   checkForUpdates: () => ipcRenderer.send('update:check'),
   restartToUpdate: () => ipcRenderer.send('update:restart'),
 

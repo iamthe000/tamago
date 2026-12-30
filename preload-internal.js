@@ -31,6 +31,7 @@ if (location.protocol === 'tamago:' && isTopFrame) {
     setExtensionEnabled: (extPath, enabled) => ipcRenderer.send('internal:set-extension-enabled', extPath, Boolean(enabled)),
     removeExtension: (extPath) => ipcRenderer.send('internal:remove-extension', extPath),
     openExtensionPopup: (extPath) => ipcRenderer.send('internal:open-extension-popup', extPath),
+    setExtensionPinned: (extPath, pinned) => ipcRenderer.send('internal:set-extension-pinned', extPath, Boolean(pinned)),
     checkForUpdates: () => ipcRenderer.send('internal:check-update'),
     restartToUpdate: () => ipcRenderer.send('internal:restart-update'),
     saveTypingBest: (result) => ipcRenderer.send('internal:typing-best', result),

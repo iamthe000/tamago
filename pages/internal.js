@@ -389,7 +389,8 @@ function renderSettings() {
     + 'Chromeウェブストアから直接インストールはできません。対応APIはElectronの'
     + 'サブセット（content script、tabs、storage、webRequestの一部等）で、'
     + '動かない拡張もあります。uBlock Origin等の有名どころが動くかは未確認です。'
-    + 'ポップアップは新しいタブで開きます。'));
+    + '一覧で「バーに固定」した拡張はトップバー右側にアイコンが出て、'
+    + 'クリックでポップアップが小窓表示されます。未読数などのバッジ表示は未対応です。'));
   const pickExt = el('button', 'pill-button', 'フォルダを選んで追加');
   pickExt.type = 'button';
   pickExt.addEventListener('click', async () => {
@@ -443,6 +444,16 @@ function renderSettings() {
       });
       main.appendChild(popupButton);
     }
+    const pinRow = el('label', 'check-row');
+    const pinToggle = el('input');
+    pinToggle.type = 'checkbox';
+    pinToggle.checked = Boolean(ext.pinned);
+    pinToggle.setAttribute('aria-label', `${ext.name}をバーに固定する`);
+    pinToggle.addEventListener('change', () => {
+      window.tamagoAPI.setExtensionPinned(ext.path, pinToggle.checked);
+    });
+    pinRow.append(pinToggle, el('span', '', 'バーに固定'));
+    main.appendChild(pinRow);
     const toggle = el('input');
     toggle.type = 'checkbox';
     toggle.checked = Boolean(ext.enabled);
@@ -463,6 +474,35 @@ function renderSettings() {
     extList.appendChild(li);
   }
   box.appendChild(extList);
+
+  box.appendChild(el('h2', '', '翻訳'));
+  const langRow = el('div', 'row');
+  langRow.appendChild(el('label', '', '翻訳先の言語'));
+  const langSelect = el('select');
+  const languages = [
+    ['ja', '日本語'], ['en', '英語'], ['zh-CN', '中国語（簡体字）'],
+    ['zh-TW', '中国語（繁体字）'], ['ko', '韓国語'], ['fr', 'フランス語'],
+    ['de', 'ドイツ語'], ['es', 'スペイン語'], ['pt', 'ポルトガル語'],
+    ['ru', 'ロシア語'], ['it', 'イタリア語'], ['id', 'インドネシア語'],
+    ['vi', 'ベトナム語'], ['th', 'タイ語'], ['ar', 'アラビア語'],
+    ['hi', 'ヒンディー語'],
+  ];
+  for (const [code, label] of languages) {
+    const option = el('option', '', label);
+    option.value = code;
+    langSelect.appendChild(option);
+  }
+  langSelect.value = s.translateLang || 'ja';
+  langSelect.addEventListener('change', () => {
+    updateSettingsNow({ translateLang: langSelect.value });
+  });
+  langRow.appendChild(langSelect);
+  box.appendChild(langRow);
+  box.appendChild(el('p', 'note',
+    'トップバーの翻訳ボタンでページ全体を、選択テキストの右クリックで'
+    + '選択部分を翻訳できます。翻訳のために、ページや選択したテキストの'
+    + '内容が外部（Google翻訳、失敗時はMyMemory）へ送られます。'
+    + 'シークレットでも使えますが、内容が外部へ送られる点は同じです。'));
 
   box.appendChild(el('h2', '', 'アップデート'));
   const autoRow = el('label', 'check-row');
