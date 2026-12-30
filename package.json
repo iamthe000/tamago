@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/typing.test.js tests/normalize-input.test.js tests/webauthn.test.js tests/update-guard.test.js tests/address-suggest.test.js tests/zoom.test.js tests/window-bounds.test.js tests/pip.test.js tests/extensions.test.js tests/webstore.test.js tests/translate.test.js",
+    "test": "node --test tests/typing.test.js tests/normalize-input.test.js tests/webauthn.test.js tests/update-guard.test.js tests/address-suggest.test.js tests/zoom.test.js tests/window-bounds.test.js tests/pip.test.js tests/extensions.test.js tests/webstore.test.js tests/translate.test.js tests/host-modules.test.js",
     "icon": "python3 scripts/make-icon.py",
     "dist": "electron-builder --win nsis",
     "dist:dir": "electron-builder --dir"
@@ -32,7 +32,14 @@
     "pip.js",
     "extensions.js",
     "webstore.js",
-    "translate.js"
+    "translate.js",
+    "passkey-host.js",
+    "updater.js",
+    "webstore-host.js",
+    "devtools-host.js",
+    "extension-popup.js",
+    "translate-host.js",
+    "extension-host.js"
   ],
   "dependencies": {
     "electron": "^33.0.0",
@@ -62,7 +69,14 @@
       "pip.js",
       "extensions.js",
       "webstore.js",
-      "translate.js"
+      "translate.js",
+      "passkey-host.js",
+      "updater.js",
+      "webstore-host.js",
+      "devtools-host.js",
+      "extension-popup.js",
+      "translate-host.js",
+      "extension-host.js"
     ],
     "directories": {
       "buildResources": "build",
