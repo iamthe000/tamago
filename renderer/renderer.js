@@ -273,8 +273,8 @@ function renderTabs(state) {
     const activeEl = tabList.querySelector('.tab.active');
     if (activeEl) activeEl.scrollIntoView({ block: 'nearest' });
   }
-  // アドレスバー編集中（未編集でフォーカス中は除く）は入力を上書きしない
-  if (active && (document.activeElement !== address || !addressDirty)) {
+  // 編集中は、フォーカスが一瞬別Viewへ移っても入力を上書きしない
+  if (active && !addressDirty) {
     address.value = active.url;
   }
   // タブが切り替わったらページ内検索を新しいタブで掛け直す
@@ -1264,14 +1264,16 @@ api.onMaximized((maximized) => {
 // ---------- ナビゲーション ----------
 api.onState(renderTabs);
 api.onFocusAddress(() => {
+  // Ctrl/Cmd+L は明示的な全選択ショートカット
   address.focus();
   address.select();
 });
 api.onRefocusAddress(() => {
   // 補完Viewがフォーカスを奪ったときだけ戻す。
   // select()はしない（入力中の文字列を次の1文字で置き換えないため）。
+  selectAddressOnFocus = false;
   refocusingAddress = true;
-  address.focus();
+  address.focus({ preventScroll: true });
   refocusingAddress = false;
 });
 api.onFocusFind(() => {
@@ -1302,6 +1304,7 @@ let addressSuggestIndex = -1;
 let addressSuggestOpen = false;
 let addressBlurTimer = null;
 let refocusingAddress = false;
+let selectAddressOnFocus = false;
 
 function closeAddressSuggest() {
   if (!addressSuggestOpen && addressSuggestions.length === 0) return;
@@ -1392,11 +1395,20 @@ address.addEventListener('input', () => {
   addressDirty = true;
   updateAddressSuggest();
 });
+address.addEventListener('pointerdown', () => {
+  // ユーザーが未フォーカスのアドレスバーをクリックしたときだけ
+  // 現在URLを全選択する。候補表示などのプログラムmaticなfocusでは
+  // select()せず、入力中の選択範囲と文字列をそのまま保つ。
+  selectAddressOnFocus = document.activeElement !== address;
+});
 address.addEventListener('focus', () => {
   if (addressBlurTimer) clearTimeout(addressBlurTimer);
   addressBlurTimer = null;
   if (refocusingAddress) return;
-  address.select();
+  if (selectAddressOnFocus) {
+    selectAddressOnFocus = false;
+    address.select();
+  }
 });
 address.addEventListener('blur', () => {
   // 候補クリックは別Viewから届くため、blurで即閉じると選択が
@@ -1405,6 +1417,12 @@ address.addEventListener('blur', () => {
   addressBlurTimer = setTimeout(() => {
     addressBlurTimer = null;
     if (document.activeElement === address) return;
+    // 候補Viewの追加・更新などによる一時的なblurでは、編集内容を
+    // 現在URLへ戻さない。候補外クリックなら先に候補が閉じる。
+    if (addressSuggestOpen && addressDirty) {
+      address.focus({ preventScroll: true });
+      return;
+    }
     closeAddressSuggest();
     addressDirty = false;
     address.value = currentUrl; // 編集をやめたら現在のURLに戻す

@@ -2706,8 +2706,15 @@ async function showAddressSuggest(ctx, payload) {
     height: Math.max(0, height - overlayTop),
   });
   const children = ctx.win.contentView.children;
-  if (children.includes(view)) ctx.win.contentView.removeChildView(view);
-  ctx.win.contentView.addChildView(view); // 最前面へ（フォーカスは奪わない）
+  // 入力のたびにViewを付け外しすると、Electronがフォーカスを
+  // 候補Viewへ移してしまうことがある。最初の表示時だけ追加し、
+  // 以後は同じViewへ内容を更新する。
+  if (!children.includes(view)) {
+    ctx.win.contentView.addChildView(view);
+    // 読み込み待ちでblurタイマーが先に発火しないよう、追加直後にも
+    // アドレスバーへフォーカスを戻す。
+    ctx.win.webContents.send('ui:refocus-address');
+  }
   await ctx.addressSuggestReady;
   // 読み込み待ちの間に閉じられた／新しい候補に置き換わっていたら何もしない
   if (generation !== ctx.addressSuggestGeneration || !ctx.addressSuggestOpen
@@ -2723,8 +2730,9 @@ async function showAddressSuggest(ctx, payload) {
     bgColor: settings.bgColor,
     activeTabColor: settings.activeTabColor,
   });
-  // WebContentsViewを最前面へ追加すると、Electronの環境によっては
-  // 候補Viewへキーボードフォーカスが移る。入力中のアドレスバーへ戻す。
+  // WebContentsViewを追加すると、Electronの環境によっては候補Viewへ
+  // キーボードフォーカスが移る。毎回戻しても、renderer側では選択範囲を
+  // 変更しないため入力中の文字列は維持される。
   if (ctx.win && !ctx.win.isDestroyed()) {
     ctx.win.webContents.send('ui:refocus-address');
   }
