@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+<title>tamago</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="devtools-bar-overlay">
+  <!-- ドッキングDevToolsの上部バー。卵色でtamagoらしくし、
+       ドラッグで境界リサイズ、右側ボタンでドック切替と閉じる。
+       DevTools内部の見た目はChromium標準のまま。 -->
+  <div id="devtools-bar">
+    <span id="devtools-bar-drag" title="ドラッグで大きさを変える">
+      <svg width="16" height="20" viewBox="0 0 24 30" aria-hidden="true">
+        <path d="M12 1.5 C7 1.5 2.8 12 2.8 19 a9.2 9.2 0 0 0 18.4 0 C21.2 12 17 1.5 12 1.5 Z" fill="#fffdf4" stroke="#4a3f14" stroke-width="1.6"/>
+        <circle cx="12" cy="19" r="5" fill="#f6c453" stroke="#4a3f14" stroke-width="1.2"/>
+      </svg>
+      <span id="devtools-bar-label">開発者ツール</span>
+      <span id="devtools-bar-title"></span>
+    </span>
+    <span id="devtools-bar-buttons">
+      <button type="button" id="devtools-dock-bottom" title="下にドッキング" aria-label="下にドッキング">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect>
+          <rect x="5.5" y="14" width="13" height="3.5" rx="1" fill="currentColor" stroke="none"></rect>
+        </svg>
+      </button>
+      <button type="button" id="devtools-dock-right" title="右にドッキング" aria-label="右にドッキング">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect>
+          <rect x="14.5" y="6.5" width="3.5" height="11" rx="1" fill="currentColor" stroke="none"></rect>
+        </svg>
+      </button>
+      <button type="button" id="devtools-close" title="開発者ツールを閉じる (F12)" aria-label="開発者ツールを閉じる">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+        </svg>
+      </button>
+    </span>
+  </div>
+  <script src="devtools-bar.js"></script>
+</body>
+</html>

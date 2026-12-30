@@ -248,3 +248,14 @@ table.versions td:first-child { color: var(--tamago-muted); }
 }
 .game-center { text-align: center; }
 .game-result { font-size: 16px; line-height: 1.9; }
+
+/* 翻訳先言語の選択 */
+.row { display: flex; align-items: center; gap: 12px; padding: 8px 0; font-size: 14px; }
+.row select {
+  padding: 5px 10px;
+  border: 1.5px solid var(--tamago-muted, #8a7d4f);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+}

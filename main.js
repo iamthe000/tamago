@@ -10,7 +10,23 @@ const {
   extensionPathKey,
   sanitizeExtensionEntries,
   manifestInfo,
+  clampPopupSize,
 } = require('./extensions');
+const {
+  sanitizeTranslateLang,
+  translateLangLabel,
+  chunkTexts,
+  joinBatch,
+  splitBatch,
+  parseGtxResponse,
+  gtxUrl,
+  parseMyMemoryResponse,
+  myMemoryUrl,
+  guessSourceLang,
+  COLLECT_TEXT_SOURCE,
+  applyTranslationsSource,
+  RESTORE_TEXT_SOURCE,
+} = require('./translate');
 const {
   assessManifest,
   isValidExtensionId,
@@ -147,6 +163,8 @@ const DEFAULT_SETTINGS = {
   extensionsInIncognito: false,
   // Chromeウェブストアの詳細ページに「tamago対応」判定バッジを出す。既定オン
   webstoreBadge: true,
+  // 内蔵翻訳の翻訳先言語。既定は日本語
+  translateLang: 'ja',
 };
 
 function clampNumber(value, min, max, fallback) {
@@ -200,6 +218,7 @@ function sanitizeSettings(raw) {
   out.animations = src.animations !== false;
   out.extensionsInIncognito = Boolean(src.extensionsInIncognito);
   out.webstoreBadge = src.webstoreBadge !== false;
+  out.translateLang = sanitizeTranslateLang(src.translateLang);
   return out;
 }
 
@@ -336,7 +355,23 @@ function loadData() {
     : null;
 
   extensions = sanitizeExtensionEntries(readJson('extensions.json', []))
-    .map((entry) => ({ ...entry, id: '', error: '' }));
+    .map((entry) => {
+      // manifestが読めれば表示情報（アイコン・ポップアップ等）を最新化する
+      // （固定表示のアイコン取得や、拡張側の更新に追従するため）
+      const info = readExtensionManifest(entry.path);
+      return {
+        ...entry,
+        ...(info ? {
+          name: info.name || entry.name,
+          version: info.version || entry.version,
+          popup: info.popup,
+          icon: info.icon,
+          title: info.title,
+        } : {}),
+        id: '',
+        error: '',
+      };
+    });
 
   const ids = [...bookmarks, ...history, ...downloads].map((item) => Number(item.id) || 0);
   nextDataId = Math.max(0, ...ids) + 1;
@@ -349,9 +384,12 @@ function saveExtensions() {
   writeJson('extensions.json', extensions.map((entry) => ({
     path: entry.path,
     enabled: entry.enabled,
+    pinned: Boolean(entry.pinned),
     name: entry.name,
     version: entry.version,
     popup: entry.popup,
+    icon: entry.icon || '',
+    title: entry.title || '',
   })));
 }
 
@@ -657,6 +695,11 @@ function sendState(ctx) {
     loading: active ? active.loading : false,
     hasVideo: Boolean(active && active.hasVideo),
     pipActive: Boolean(active && active.pipActive),
+    // 内蔵翻訳ボタン用。内部ページでは出さない
+    canTranslate: Boolean(active && /^(https?|file):/i.test(active.url || '')),
+    translateState: active && active.translating
+      ? 'busy'
+      : (active && active.translated ? 'on' : 'off'),
   });
 }
 
@@ -1141,6 +1184,65 @@ function writeSession(ctx) {
 }
 
 // ---------- レイアウト ----------
+const DEVTOOLS_BAR_HEIGHT = 34;
+
+// コンテンツ領域（パネル内側）の矩形。DevToolsドッキング時は
+// その分を差し引いた残りがページ表示領域になる。
+function contentRect(ctx) {
+  const [width, height] = ctx.win.getContentSize();
+  let x = OUTER_MARGIN
+    + (ctx.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : settings.sidebarWidth)
+    + PANEL_GAP;
+  if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
+  x += PANEL_BORDER_INSET;
+  const y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+  return {
+    x,
+    y,
+    width: Math.max(0, width - x - OUTER_MARGIN - PANEL_BORDER_INSET),
+    height: Math.max(0, height - y - OUTER_MARGIN - PANEL_BORDER_INSET),
+  };
+}
+
+// DevTools領域（バー＋本体）の矩形。開いていなければ null。
+// 保存したサイズは変えず、表示時だけ画面に収まるよう丸める
+// （ウィンドウを戻したら元のサイズに戻る）。
+function devtoolsRects(ctx, rect) {
+  if (!ctx.devtools.open) return null;
+  if (ctx.devtools.dock === 'right') {
+    const size = Math.round(Math.min(
+      Math.max(240, ctx.devtools.rightSize),
+      Math.max(240, rect.width - 320),
+    ));
+    const x = rect.x + rect.width - size;
+    return {
+      page: { ...rect, width: Math.max(0, rect.width - size) },
+      bar: { x, y: rect.y, width: size, height: DEVTOOLS_BAR_HEIGHT },
+      body: {
+        x,
+        y: rect.y + DEVTOOLS_BAR_HEIGHT,
+        width: size,
+        height: Math.max(0, rect.height - DEVTOOLS_BAR_HEIGHT),
+      },
+    };
+  }
+  const size = Math.round(Math.min(
+    Math.max(160, ctx.devtools.bottomSize),
+    Math.max(160, rect.height - DEVTOOLS_BAR_HEIGHT - 160),
+  ));
+  const barY = rect.y + rect.height - DEVTOOLS_BAR_HEIGHT - size;
+  return {
+    page: { ...rect, height: Math.max(0, rect.height - DEVTOOLS_BAR_HEIGHT - size) },
+    bar: { x: rect.x, y: barY, width: rect.width, height: DEVTOOLS_BAR_HEIGHT },
+    body: {
+      x: rect.x,
+      y: barY + DEVTOOLS_BAR_HEIGHT,
+      width: rect.width,
+      height: size,
+    },
+  };
+}
+
 function layout(ctx) {
   if (!ctx.win || ctx.win.isDestroyed()) return;
   const [width, height] = ctx.win.getContentSize();
@@ -1157,19 +1259,20 @@ function layout(ctx) {
     }
     return;
   }
-  let x = OUTER_MARGIN
-    + (ctx.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : settings.sidebarWidth)
-    + PANEL_GAP;
-  if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
-  x += PANEL_BORDER_INSET;
-  const y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
-  active.view.setBounds({
-    x,
-    y,
-    width: Math.max(0, width - x - OUTER_MARGIN - PANEL_BORDER_INSET),
-    height: Math.max(0, height - y - OUTER_MARGIN - PANEL_BORDER_INSET),
-  });
+  const rect = contentRect(ctx);
+  const docked = devtoolsRects(ctx, rect);
+  active.view.setBounds(docked ? docked.page : rect);
+  if (docked) {
+    if (active.devtoolsView && !active.devtoolsView.webContents.isDestroyed()) {
+      active.devtoolsView.setBounds(docked.body);
+    }
+    if (ctx.devtoolsBarView && !ctx.devtoolsBarView.webContents.isDestroyed()) {
+      ctx.devtoolsBarView.setBounds(docked.bar);
+    }
+  }
   positionWebstoreBadge(ctx);
+  positionExtensionPopup(ctx);
+  positionTranslatePopup(ctx);
 }
 
 function stopFind(ctx, tab) {
@@ -1365,6 +1468,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   wc.on('page-title-updated', (_event, title) => {
     if (!alive()) return;
     tab.title = title;
+    if (ctx.devtools.open && tab.id === ctx.activeTabId) sendDevToolsBarInit(ctx);
     updateHistoryTitle(ctx, tab);
     sendState(ctx);
     saveSession(ctx);
@@ -1410,6 +1514,8 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
     // SPA内遷移では動画が残ることがあるのでリセットしない
     tab.hasVideo = false;
     tab.pipActive = false;
+    tab.translated = false;
+    tab.translating = false;
     onNavigate(event, targetUrl);
   });
   wc.on('did-navigate-in-page', onNavigate);
@@ -1488,6 +1594,9 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
       total: result.matches || 0,
     });
   });
+  wc.on('context-menu', (_event, params) => {
+    if (alive()) showPageContextMenu(ctx, tab, params);
+  });
   wc.on('dom-ready', () => {
     if (alive()) injectPasskeyShim(wc);
     // ズームはViewごとに一度だけ。手動で変えたタブはその倍率、
@@ -1520,6 +1629,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
         ctx.win.contentView.removeChildView(view);
       }
       tab.view = null;
+      destroyTabDevTools(ctx, tab);
       try { wc.close(); } catch { /* 落ちたレンダラーの後始末 */ }
       sendState(ctx);
       return;
@@ -1531,6 +1641,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
       ctx.win.contentView.removeChildView(view);
     }
     tab.view = null;
+    destroyTabDevTools(ctx, tab);
     try { wc.close(); } catch { /* 落ちたレンダラーの後始末 */ }
     if (wasActive) {
       activateTab(ctx, tab.id);
@@ -1588,15 +1699,20 @@ function attachActiveView(ctx) {
     ctx.win.contentView.removeChildView(active.view);
     ctx.win.contentView.addChildView(active.view);
   }
+  // DevTools（ドッキング）はページの直上に付け直す
+  syncDevToolsView(ctx);
   layout(ctx);
-  // メニュー／補完候補の表示中ならオーバーレイを最前面に戻す
-  // （コンテンツに埋もれさせない）
-  for (const overlay of [ctx.webstoreBadgeView, ctx.addressSuggestView, ctx.tabMenuView]) {
-    const showing = overlay === ctx.tabMenuView
-      ? ctx.tabMenuTargetId !== null
-      : overlay === ctx.webstoreBadgeView
-        ? Boolean(ctx.webstoreBadgeId)
-        : ctx.addressSuggestOpen;
+  // メニュー／補完候補／ポップアップの表示中ならオーバーレイを
+  // 最前面に戻す（コンテンツに埋もれさせない）
+  const overlays = [
+    [ctx.webstoreBadgeView, Boolean(ctx.webstoreBadgeId)],
+    [ctx.addressSuggestView, ctx.addressSuggestOpen],
+    [ctx.extPopupCatcherView, Boolean(ctx.extPopupPath)],
+    [ctx.extPopupView, Boolean(ctx.extPopupPath)],
+    [ctx.translatePopupView, Boolean(ctx.translatePopupOpen)],
+    [ctx.tabMenuView, ctx.tabMenuTargetId !== null],
+  ];
+  for (const [overlay, showing] of overlays) {
     if (showing && overlay && children.includes(overlay)
       && children[children.length - 1] !== overlay) {
       ctx.win.contentView.removeChildView(overlay);
@@ -1615,6 +1731,8 @@ function activateTab(ctx, id) {
   }
   ctx.activeTabId = id;
   tab.lastActiveAt = Date.now();
+  closeExtensionPopup(ctx);
+  closeTranslatePopup(ctx);
   attachActiveView(ctx); // 遅延読み込み・休止タブはここで読み込む
   updateWebstoreBadge(ctx);
   // 読み込みが始まっておらず about:blank のままなら読み直す
@@ -1651,6 +1769,9 @@ function createTab(ctx, url, { activate = true, lazy = false, title = '', favico
     zoomFactor: null, // 手動ズーム倍率（nullは既定ズーム）
     hasVideo: false, // PiPボタンを出すかどうか（preloadが報告）
     pipActive: false,
+    translated: false, // 内蔵翻訳で訳文表示中か
+    translating: false,
+    devtoolsView: null, // ドッキングDevTools用View（タブごと）
     crashCount: 0,
     lastCrashAt: 0,
   };
@@ -1705,6 +1826,7 @@ function closeTab(ctx, id) {
   }
 
   if (wasActive && tab.view) ctx.win.contentView.removeChildView(tab.view);
+  destroyTabDevTools(ctx, tab);
   ctx.tabs.delete(id);
   if (tab.view) {
     const view = tab.view;
@@ -1999,14 +2121,19 @@ async function webstoreAdd(ctx, id) {
     existing.name = info.name || existing.name;
     existing.version = info.version;
     existing.popup = info.popup;
+    existing.icon = info.icon;
+    existing.title = info.title;
     existing.error = '';
   } else {
     extensions.push({
       path: destDir,
       enabled: true,
+      pinned: false,
       name: info.name || id,
       version: info.version,
       popup: info.popup,
+      icon: info.icon,
+      title: info.title,
       id: '',
       error: '',
     });
@@ -2038,16 +2165,660 @@ function webstoreCtxFromSender(event, id) {
   return null;
 }
 
-// ---------- 開発者ツール ----------
-// 別ウィンドウ（detach）で開く。コンテンツViewに重ねる形だと
-// レイアウトがずれるため。休止中タブは読み直してから開く。
+// ---------- 開発者ツール（ドッキング） ----------
+// 別ウィンドウではなく、tamagoウィンドウ内のコンテンツ領域の下部／
+// 右側にドッキング表示する。上部にはtamagoらしいバー（卵色・卵
+// アイコン・閉じる／ドック切替）を付ける。DevTools内部の見た目は
+// Chromium標準のまま（変えられない）。
+// 開閉状態はウィンドウ単位で、開いている間はアクティブタブに追従する
+// （タブごとにDevTools用Viewを持ち、切り替えるとそのタブのものが出る）。
+function ensureDevToolsBarView(ctx) {
+  if (ctx.devtoolsBarView && !ctx.devtoolsBarView.webContents.isDestroyed()) {
+    return ctx.devtoolsBarView;
+  }
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      ...(ctx.partition ? { partition: ctx.partition } : {}),
+    },
+  });
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (event, targetUrl) => {
+    if (!targetUrl.startsWith('file://')) event.preventDefault();
+  });
+  attachDevToolsShortcuts(ctx, wc);
+  ctx.devtoolsBarView = view;
+  ctx.devtoolsBarReady = wc.loadFile(
+    path.join(__dirname, 'renderer', 'devtools-bar.html'),
+  ).catch(() => {});
+  return view;
+}
+
+function sendDevToolsBarInit(ctx) {
+  if (!ctx.devtoolsBarView || ctx.devtoolsBarView.webContents.isDestroyed()) return;
+  const active = ctx.tabs.get(ctx.activeTabId);
+  ctx.devtoolsBarView.webContents.send('devtools-bar:init', {
+    dock: ctx.devtools.dock,
+    incognito: ctx.incognito,
+    bgColor: settings.bgColor,
+    title: active ? active.title : '',
+  });
+}
+
+// DevTools表示中でもF12／Ctrl+Shift+Iで閉じられるようにする
+function attachDevToolsShortcuts(ctx, wc) {
+  wc.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const mod = input.control || input.meta;
+    const key = (input.key || '').toLowerCase();
+    if (key === 'f12' || (mod && input.shift && key === 'i')) {
+      event.preventDefault();
+      toggleDevTools(ctx, ctx.tabs.get(ctx.activeTabId));
+    }
+  });
+}
+
+function ensureTabDevToolsView(ctx, tab) {
+  if (tab.devtoolsView && !tab.devtoolsView.webContents.isDestroyed()) {
+    return tab.devtoolsView;
+  }
+  ensureView(ctx, tab);
+  const view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      ...(ctx.partition ? { partition: ctx.partition } : {}),
+    },
+  });
+  tab.devtoolsView = view;
+  attachDevToolsShortcuts(ctx, view.webContents);
+  // DevTools側で閉じられたら（×等）ドッキングも閉じる
+  tab.view.webContents.once('devtools-closed', () => {
+    if (tab.devtoolsView === view) destroyTabDevTools(ctx, tab);
+    if (ctx.devtools.open && tab.id === ctx.activeTabId) {
+      ctx.devtools.open = false;
+      syncDevToolsView(ctx);
+      layout(ctx);
+    }
+  });
+  tab.view.webContents.setDevToolsWebContents(view.webContents);
+  return view;
+}
+
+function destroyTabDevTools(ctx, tab) {
+  if (!tab || !tab.devtoolsView) return;
+  const view = tab.devtoolsView;
+  tab.devtoolsView = null;
+  if (ctx.win && !ctx.win.isDestroyed()
+    && ctx.win.contentView.children.includes(view)) {
+    ctx.win.contentView.removeChildView(view);
+  }
+  try {
+    if (tab.view && !tab.view.webContents.isDestroyed()
+      && tab.view.webContents.isDevToolsOpened()) {
+      tab.view.webContents.closeDevTools();
+    }
+  } catch { /* 既に閉じている等は無視 */ }
+  try { view.webContents.close(); } catch { /* 後始末 */ }
+}
+
+// ドッキング状態に合わせてDevTools Viewとバーを付け外しする。
+// 開いていればアクティブタブのDevToolsを開き、閉じていれば外す。
+function syncDevToolsView(ctx) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  const children = ctx.win.contentView.children;
+  const active = ctx.tabs.get(ctx.activeTabId);
+  // 非アクティブタブのDevTools Viewは画面から外す（状態は保持）
+  for (const tab of ctx.tabs.values()) {
+    if (tab !== active && tab.devtoolsView && children.includes(tab.devtoolsView)) {
+      ctx.win.contentView.removeChildView(tab.devtoolsView);
+    }
+  }
+  if (!ctx.devtools.open || !active) {
+    if (ctx.devtoolsBarView && children.includes(ctx.devtoolsBarView)) {
+      ctx.win.contentView.removeChildView(ctx.devtoolsBarView);
+    }
+    if (active && active.devtoolsView && children.includes(active.devtoolsView)) {
+      ctx.win.contentView.removeChildView(active.devtoolsView);
+    }
+    return;
+  }
+  ensureView(ctx, active);
+  const devtoolsView = ensureTabDevToolsView(ctx, active);
+  const barView = ensureDevToolsBarView(ctx);
+  for (const view of [devtoolsView, barView]) {
+    if (children.includes(view)) ctx.win.contentView.removeChildView(view);
+    ctx.win.contentView.addChildView(view);
+  }
+  const wc = active.view.webContents;
+  if (!wc.isDevToolsOpened()) {
+    wc.openDevTools({ mode: 'detach', activate: false });
+  }
+  Promise.resolve(ctx.devtoolsBarReady).then(() => sendDevToolsBarInit(ctx));
+}
+
 function toggleDevTools(ctx, tab) {
-  if (!ctx || !tab) return;
+  if (!ctx || !tab || !ctx.win || ctx.win.isDestroyed()) return;
+  // 対象タブがアクティブでなければ、まずそのタブへ切り替えて開く
+  if (tab.id !== ctx.activeTabId) {
+    ctx.devtools.open = true;
+    activateTab(ctx, tab.id);
+    return;
+  }
+  ctx.devtools.open = !ctx.devtools.open;
+  if (!ctx.devtools.open) {
+    // 閉じたらDevTools自体も閉じてViewを捨てる（次回は作り直す）。
+    // レイアウトは元のコンテンツ領域へ正確に戻る。
+    destroyTabDevTools(ctx, tab);
+    syncDevToolsView(ctx);
+    layout(ctx);
+    if (tab.view && !tab.view.webContents.isDestroyed()) {
+      tab.view.webContents.focus();
+    }
+    return;
+  }
+  syncDevToolsView(ctx);
+  layout(ctx);
+}
+
+function setDevToolsDock(ctx, dock) {
+  if (dock !== 'bottom' && dock !== 'right') return;
+  ctx.devtools.dock = dock;
+  layout(ctx);
+  sendDevToolsBarInit(ctx);
+}
+
+// バーのドラッグで境界をリサイズする（deltaはドラッグ開始からの累積）
+function resizeDevTools(ctx, deltaX, deltaY, startSize) {
+  const rect = contentRect(ctx);
+  if (ctx.devtools.dock === 'right') {
+    ctx.devtools.rightSize = Math.round(Math.min(
+      Math.max(240, startSize - deltaX),
+      Math.max(240, rect.width - 320),
+    ));
+  } else {
+    ctx.devtools.bottomSize = Math.round(Math.min(
+      Math.max(160, startSize - deltaY),
+      Math.max(160, rect.height - DEVTOOLS_BAR_HEIGHT - 160),
+    ));
+  }
+  layout(ctx);
+}
+
+// ---------- 固定拡張のポップアップ ----------
+// トップバー右側の固定アイコンから、ポップアップをトップバーの下に
+// オーバーレイ表示する（メイン部分は押し込まない）。外側クリック／
+// Esc／タブ切替で閉じる。サイズは内容に追従し、上限で丸める。
+// バッジ（chrome.action.setBadgeText）はElectron側にホストへ
+// 伝える経路が無いため未対応。
+const EXT_POPUP_MEASURE_SOURCE = `(() => {
+  const body = document.body;
+  if (!body) return null;
+  let width = 0;
+  let height = 0;
+  for (const el of body.children) {
+    const rect = el.getBoundingClientRect();
+    width = Math.max(width, rect.right);
+    height = Math.max(height, rect.bottom);
+  }
+  const style = getComputedStyle(body);
+  width += parseFloat(style.marginRight) || 0;
+  height += parseFloat(style.marginBottom) || 0;
+  return {
+    width: Math.ceil(width),
+    height: Math.ceil(height),
+    scrollWidth: body.scrollWidth,
+    scrollHeight: body.scrollHeight,
+  };
+})()`;
+
+function ensureExtensionPopupViews(ctx) {
+  if (!ctx.extPopupCatcherView || ctx.extPopupCatcherView.webContents.isDestroyed()) {
+    const catcher = new WebContentsView({
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        ...(ctx.partition ? { partition: ctx.partition } : {}),
+      },
+    });
+    catcher.setBackgroundColor('#00000000');
+    catcher.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    catcher.webContents.on('will-navigate', (event, targetUrl) => {
+      if (!targetUrl.startsWith('file://')) event.preventDefault();
+    });
+    catcher.webContents.loadFile(
+      path.join(__dirname, 'renderer', 'popup-catcher.html'),
+    ).catch(() => {});
+    ctx.extPopupCatcherView = catcher;
+  }
+  if (!ctx.extPopupView || ctx.extPopupView.webContents.isDestroyed()) {
+    const view = new WebContentsView({
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        ...(ctx.partition ? { partition: ctx.partition } : {}),
+      },
+    });
+    const wc = view.webContents;
+    wc.setWindowOpenHandler(({ url: targetUrl }) => {
+      // ポップアップ内リンクは新しいタブで開いてポップアップを閉じる
+      if (/^https?:/i.test(targetUrl)) {
+        closeExtensionPopup(ctx);
+        createTab(ctx, targetUrl);
+      } else if (!/^(javascript|data|file):/i.test(targetUrl)
+        && !isTamagoUrl(targetUrl)) {
+        confirmOpenExternal(ctx, targetUrl);
+      }
+      return { action: 'deny' };
+    });
+    wc.on('will-navigate', (event, targetUrl) => {
+      if (/^chrome-extension:/i.test(targetUrl)) return; // 拡張内遷移は許可
+      event.preventDefault();
+      if (/^https?:/i.test(targetUrl)) {
+        closeExtensionPopup(ctx);
+        createTab(ctx, targetUrl);
+      } else if (!/^(javascript|data|file):/i.test(targetUrl)
+        && !isTamagoUrl(targetUrl)) {
+        confirmOpenExternal(ctx, targetUrl);
+      }
+    });
+    wc.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && (input.key || '') === 'Escape') {
+        event.preventDefault();
+        closeExtensionPopup(ctx);
+      }
+    });
+    wc.on('did-finish-load', () => {
+      if (ctx.extPopupPath) measureExtensionPopup(ctx);
+    });
+    ctx.extPopupView = view;
+  }
+  return ctx.extPopupView;
+}
+
+function positionExtensionPopup(ctx) {
+  if (!ctx || !ctx.extPopupPath || !ctx.win || ctx.win.isDestroyed()) return;
+  const [winWidth, winHeight] = ctx.win.getContentSize();
+  const top = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+  if (ctx.extPopupCatcherView
+    && !ctx.extPopupCatcherView.webContents.isDestroyed()) {
+    ctx.extPopupCatcherView.setBounds({
+      x: 0,
+      y: top,
+      width: winWidth,
+      height: Math.max(0, winHeight - top),
+    });
+  }
+  if (!ctx.extPopupView || ctx.extPopupView.webContents.isDestroyed()) return;
+  const size = clampPopupSize(
+    ctx.extPopupSize.width,
+    ctx.extPopupSize.height,
+    winWidth - 24,
+    winHeight - top - 16,
+  );
+  const anchorX = ctx.extPopupAnchor && Number.isFinite(ctx.extPopupAnchor.centerX)
+    ? ctx.extPopupAnchor.centerX
+    : winWidth - 60;
+  const x = Math.round(Math.min(
+    Math.max(8, anchorX - size.width + 20),
+    Math.max(8, winWidth - size.width - 8),
+  ));
+  ctx.extPopupView.setBounds({ x, y: top + 4, width: size.width, height: size.height });
+}
+
+// ポップアップ内容の大きさを測ってViewを合わせる（上限あり）。
+// 内容が後から育つ拡張もあるため、開いている間は定期的に測り直す。
+async function measureExtensionPopup(ctx) {
+  if (!ctx.extPopupPath || !ctx.extPopupView
+    || ctx.extPopupView.webContents.isDestroyed()) return;
+  try {
+    const measured = await ctx.extPopupView.webContents.executeJavaScript(
+      EXT_POPUP_MEASURE_SOURCE,
+    );
+    if (!measured || !ctx.extPopupPath) return;
+    const [winWidth, winHeight] = ctx.win.getContentSize();
+    const top = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+    // scrollWidthはView幅に引っ張られるため、子要素の実寸を優先する
+    const wantedWidth = measured.width > 0 ? measured.width : measured.scrollWidth;
+    const wantedHeight = measured.height > 0 ? measured.height : measured.scrollHeight;
+    const size = clampPopupSize(wantedWidth, wantedHeight, winWidth - 24, winHeight - top - 16);
+    if (Math.abs(size.width - ctx.extPopupSize.width) > 4
+      || Math.abs(size.height - ctx.extPopupSize.height) > 4) {
+      ctx.extPopupSize = size;
+      positionExtensionPopup(ctx);
+    }
+  } catch { /* 遷移中などは無視 */ }
+}
+
+function closeExtensionPopup(ctx) {
+  if (!ctx) return;
+  const wasOpen = Boolean(ctx.extPopupPath);
+  ctx.extPopupPath = '';
+  ctx.extPopupAnchor = null;
+  if (ctx.extPopupMeasureTimer) {
+    clearInterval(ctx.extPopupMeasureTimer);
+    ctx.extPopupMeasureTimer = null;
+  }
+  if (ctx.win && !ctx.win.isDestroyed()) {
+    for (const view of [ctx.extPopupView, ctx.extPopupCatcherView]) {
+      if (view && ctx.win.contentView.children.includes(view)) {
+        ctx.win.contentView.removeChildView(view);
+      }
+    }
+    if (wasOpen) ctx.win.webContents.send('extension-popup:closed');
+  }
+}
+
+// 固定アイコン／一覧ボタンからポップアップを開く（同じ拡張なら閉じる）。
+// ポップアップが無い拡張は設定の拡張一覧を開いて知らせる。
+async function openExtensionPopup(ctx, extPath, anchor = null) {
+  const entry = extensions.find(
+    (e) => extensionPathKey(e.path) === extensionPathKey(extPath),
+  );
+  if (!entry || !ctx.win || ctx.win.isDestroyed()) return;
+  if (ctx.extPopupPath
+    && extensionPathKey(ctx.extPopupPath) === extensionPathKey(entry.path)) {
+    closeExtensionPopup(ctx);
+    return;
+  }
+  if (!entry.enabled) {
+    toast(ctx, `拡張が無効です: ${entry.name}`);
+    return;
+  }
+  if (ctx.incognito && !settings.extensionsInIncognito) {
+    toast(ctx, 'シークレットでは拡張が無効です（設定で有効にできます）');
+    return;
+  }
+  if (!entry.popup) {
+    toast(ctx, `ポップアップが無い拡張です: ${entry.name}`);
+    ctx.win.webContents.send('ui:open-panel', 'settings');
+    return;
+  }
+  const ses = ctx.incognito && ctx.session ? ctx.session : session.defaultSession;
+  if (!(await loadExtensionInto(ses, entry))) {
+    toast(ctx, `拡張を読み込めませんでした: ${entry.name}`);
+    sendDataState(true);
+    return;
+  }
+  const loadedId = loadedMapFor(ses).get(extensionPathKey(entry.path)) || entry.id;
+  if (!loadedId) {
+    toast(ctx, `拡張を読み込めませんでした: ${entry.name}`);
+    return;
+  }
+  const view = ensureExtensionPopupViews(ctx);
+  ctx.extPopupPath = entry.path;
+  ctx.extPopupAnchor = anchor;
+  ctx.extPopupSize = { width: 380, height: 480 };
+  const children = ctx.win.contentView.children;
+  for (const overlay of [ctx.extPopupCatcherView, view]) {
+    if (children.includes(overlay)) ctx.win.contentView.removeChildView(overlay);
+    ctx.win.contentView.addChildView(overlay);
+  }
+  positionExtensionPopup(ctx);
+  // 現在タブの文脈で動くよう、読み込み前にアクティブタブへ
+  // フォーカスを置く（chrome.tabs.query の active 判定対策。
+  // ポップアップ自体はクリックされるまでフォーカスを奪わない）。
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (active && active.view && !active.view.webContents.isDestroyed()) {
+    active.view.webContents.focus();
+  }
+  view.webContents.loadURL(`chrome-extension://${loadedId}/${entry.popup}`)
+    .catch((error) => {
+      diag('extension-popup-load-failed', {
+        error: String(error && error.message ? error.message : error).slice(0, 200),
+      });
+      toast(ctx, `ポップアップを開けませんでした: ${entry.name}`);
+      closeExtensionPopup(ctx);
+    });
+  if (ctx.extPopupMeasureTimer) clearInterval(ctx.extPopupMeasureTimer);
+  ctx.extPopupMeasureTimer = setInterval(() => measureExtensionPopup(ctx), 800);
+}
+
+// ---------- 内蔵翻訳 ----------
+// ページ内テキストを抽出して外部エンドポイントで翻訳し、置換する。
+// Google翻訳拡張がElectronで動かない可能性が高いための内蔵機能。
+// ページ内容は翻訳のためにGoogle（失敗時はMyMemory）へ送られる。
+const translateCache = new Map(); // lang|text -> 訳文（メモリ上だけ）
+
+async function fetchTranslateText(text, targetLang, sourceLang, useCache) {
+  const cacheKey = `${targetLang}|${text}`;
+  if (useCache && translateCache.has(cacheKey)) return translateCache.get(cacheKey);
+  let result = null;
+  try {
+    const response = await fetchWithTimeout(gtxUrl(text, targetLang), 20000);
+    if (response.ok) result = parseGtxResponse(await response.json());
+  } catch { /* フォールバックへ */ }
+  if (!result && text.length <= 450 && sourceLang && sourceLang !== targetLang) {
+    try {
+      const response = await fetchWithTimeout(
+        myMemoryUrl(text, sourceLang, targetLang), 20000,
+      );
+      if (response.ok) result = parseMyMemoryResponse(await response.json());
+    } catch { /* 失敗として返す */ }
+  }
+  if (result && useCache) {
+    if (translateCache.size > 2000) translateCache.clear();
+    translateCache.set(cacheKey, result.text);
+  }
+  return result ? result.text : null;
+}
+
+// テキスト一覧をまとめて翻訳する。束ねて送り、区切りが崩れたら
+// その束だけ個別送信へ落とす。失敗した項目は null のまま返す。
+async function translateTexts(texts, targetLang, sourceLang, useCache) {
+  const out = new Array(texts.length).fill(null);
+  for (const batch of chunkTexts(texts, 1800)) {
+    const joined = joinBatch(batch.texts);
+    const translated = await fetchTranslateText(joined, targetLang, sourceLang, useCache);
+    const parts = translated ? splitBatch(translated, batch.texts.length) : null;
+    if (parts) {
+      batch.indices.forEach((index, i) => { out[index] = parts[i]; });
+      continue;
+    }
+    // 束ね送信が崩れた／失敗した束は個別に送る（上限を付けて暴走防止）
+    for (let i = 0; i < batch.indices.length && i < 60; i += 1) {
+      const index = batch.indices[i];
+      out[index] = await fetchTranslateText(
+        batch.texts[i], targetLang, sourceLang, useCache,
+      );
+    }
+  }
+  return out;
+}
+
+function canTranslateTab(tab) {
+  return Boolean(tab && /^(https?|file):/i.test(tab.url || ''));
+}
+
+// ページ全体の翻訳／原文に戻すを切り替える
+async function togglePageTranslation(ctx, tab) {
+  if (!ctx || !tab || !canTranslateTab(tab) || tab.translating) return;
   ensureView(ctx, tab);
   const wc = tab.view.webContents;
   if (wc.isDestroyed()) return;
-  if (wc.isDevToolsOpened()) wc.closeDevTools();
-  else wc.openDevTools({ mode: 'detach', activate: true });
+  if (tab.translated) {
+    try { await wc.executeJavaScript(RESTORE_TEXT_SOURCE); } catch { /* 無視 */ }
+    tab.translated = false;
+    sendState(ctx);
+    return;
+  }
+  tab.translating = true;
+  sendState(ctx);
+  try {
+    const collected = await wc.executeJavaScript(COLLECT_TEXT_SOURCE);
+    if (!collected || !Array.isArray(collected.texts) || collected.texts.length === 0) {
+      toast(ctx, '翻訳できるテキストが見つかりませんでした');
+      return;
+    }
+    const targetLang = settings.translateLang;
+    const sourceLang = guessSourceLang(collected.lang, collected.texts.join(' '));
+    if (sourceLang === targetLang) {
+      toast(ctx, `このページは既に${translateLangLabel(targetLang)}のようです`);
+      return;
+    }
+    toast(ctx, `${translateLangLabel(targetLang)}に翻訳しています…`);
+    const translations = await translateTexts(
+      collected.texts, targetLang, sourceLang, !ctx.incognito,
+    );
+    const applied = await wc.executeJavaScript(applyTranslationsSource(translations));
+    const okCount = translations.filter((t) => t).length;
+    tab.translated = applied > 0;
+    if (!tab.translated) {
+      toast(ctx, '翻訳できませんでした（通信先に制限されている可能性があります）');
+    } else if (okCount < translations.length || collected.truncated) {
+      toast(ctx, '一部だけ翻訳しました');
+    } else {
+      toast(ctx, `${translateLangLabel(targetLang)}に翻訳しました`);
+    }
+  } catch (error) {
+    diag('translate-page-failed', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+    toast(ctx, '翻訳できませんでした');
+  } finally {
+    tab.translating = false;
+    sendState(ctx);
+  }
+}
+
+// 選択テキストの訳文を小さいポップアップで出す
+function ensureTranslatePopupView(ctx) {
+  if (ctx.translatePopupView && !ctx.translatePopupView.webContents.isDestroyed()) {
+    return ctx.translatePopupView;
+  }
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      ...(ctx.partition ? { partition: ctx.partition } : {}),
+    },
+  });
+  view.setBackgroundColor('#00000000');
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (event, targetUrl) => {
+    if (!targetUrl.startsWith('file://')) event.preventDefault();
+  });
+  wc.on('blur', () => closeTranslatePopup(ctx));
+  ctx.translatePopupView = view;
+  ctx.translatePopupReady = wc.loadFile(
+    path.join(__dirname, 'renderer', 'translate-popup.html'),
+  ).catch(() => {});
+  return view;
+}
+
+function positionTranslatePopup(ctx) {
+  if (!ctx || !ctx.translatePopupOpen || !ctx.win || ctx.win.isDestroyed()
+    || !ctx.translatePopupView
+    || ctx.translatePopupView.webContents.isDestroyed()) return;
+  const [winWidth, winHeight] = ctx.win.getContentSize();
+  const width = Math.min(360, Math.max(240, winWidth - 32));
+  const height = Math.min(
+    Math.max(80, ctx.translatePopupHeight || 160),
+    Math.max(80, winHeight - TITLEBAR_HEIGHT - TOPBAR_HEIGHT - 24),
+  );
+  ctx.translatePopupView.setBounds({
+    x: Math.max(8, winWidth - width - 16),
+    y: TITLEBAR_HEIGHT + TOPBAR_HEIGHT + 6,
+    width,
+    height,
+  });
+}
+
+function closeTranslatePopup(ctx) {
+  if (!ctx) return;
+  ctx.translatePopupOpen = false;
+  if (ctx.win && !ctx.win.isDestroyed() && ctx.translatePopupView
+    && ctx.win.contentView.children.includes(ctx.translatePopupView)) {
+    ctx.win.contentView.removeChildView(ctx.translatePopupView);
+  }
+}
+
+async function showSelectionTranslation(ctx, tab, selectionText) {
+  const text = String(selectionText || '').trim().slice(0, 2000);
+  if (!text || !ctx.win || ctx.win.isDestroyed()) return;
+  const view = ensureTranslatePopupView(ctx);
+  ctx.translatePopupOpen = true;
+  ctx.translatePopupHeight = 160;
+  const children = ctx.win.contentView.children;
+  if (children.includes(view)) ctx.win.contentView.removeChildView(view);
+  ctx.win.contentView.addChildView(view);
+  positionTranslatePopup(ctx);
+  await ctx.translatePopupReady;
+  if (!ctx.translatePopupOpen || view.webContents.isDestroyed()) return;
+  view.webContents.send('translate-popup:init', {
+    original: text,
+    translated: '',
+    targetLabel: translateLangLabel(settings.translateLang),
+    incognito: ctx.incognito,
+    bgColor: settings.bgColor,
+  });
+  view.webContents.focus();
+  const sourceLang = guessSourceLang('', text);
+  const translated = sourceLang === settings.translateLang
+    ? text
+    : await fetchTranslateText(text, settings.translateLang, sourceLang, !ctx.incognito);
+  if (!ctx.translatePopupOpen || view.webContents.isDestroyed()) return;
+  view.webContents.send('translate-popup:init', {
+    original: text,
+    translated: translated || '翻訳できませんでした',
+    targetLabel: translateLangLabel(settings.translateLang),
+    incognito: ctx.incognito,
+    bgColor: settings.bgColor,
+  });
+}
+
+// ページ上の右クリックメニュー（選択テキスト翻訳・ページ翻訳など）
+function showPageContextMenu(ctx, tab, params) {
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  const selection = String((params && params.selectionText) || '').trim();
+  const template = [];
+  if (selection) {
+    template.push({
+      label: `選択テキストを${translateLangLabel(settings.translateLang)}に翻訳`,
+      click: () => { showSelectionTranslation(ctx, tab, selection); },
+    });
+    template.push({ label: 'コピー', role: 'copy' });
+  }
+  if (params && params.isEditable) {
+    template.push({ label: '貼り付け', role: 'paste' });
+    template.push({ label: '切り取り', role: 'cut' });
+    template.push({ label: 'すべて選択', role: 'selectAll' });
+  }
+  if (params && params.linkURL && /^https?:/i.test(params.linkURL)) {
+    template.push({
+      label: 'リンクを新しいタブで開く',
+      click: () => createTab(ctx, params.linkURL),
+    });
+    template.push({
+      label: 'リンクのURLをコピー',
+      click: () => {
+        clipboard.writeText(params.linkURL);
+        toast(ctx, 'URLをコピーしました');
+      },
+    });
+  }
+  if (canTranslateTab(tab)) {
+    if (template.length > 0) template.push({ type: 'separator' });
+    template.push({
+      label: tab.translated
+        ? '原文に戻す'
+        : `ページ全体を${translateLangLabel(settings.translateLang)}に翻訳`,
+      click: () => { togglePageTranslation(ctx, tab); },
+    });
+  }
+  if (template.length === 0) return;
+  Menu.buildFromTemplate(template).popup({ window: ctx.win });
 }
 
 // ---------- Chrome拡張 ----------
@@ -2063,13 +2834,51 @@ function toggleDevTools(ctx, tab) {
 // 「シークレットでも拡張を有効にする」をオンにしたときだけ読み込む。
 const loadedExtensionsBySession = new WeakMap(); // ses -> Map<pathKey, extensionId>
 
+const extensionIconCache = new Map(); // path|icon|mtime -> data URL
+
+// manifestのアイコンをdata URLでUIへ渡す（file:// はCSPで読めないため）。
+// 拡張フォルダの外は読まない。大きすぎる・読めない場合は空（卵アイコン）。
+function extensionIconDataUrl(entry) {
+  if (!entry.icon) return '';
+  const ext = path.extname(entry.icon).toLowerCase();
+  const mime = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+  }[ext];
+  if (!mime) return '';
+  try {
+    const file = path.resolve(entry.path, entry.icon);
+    const root = path.resolve(entry.path);
+    if (file !== root && !file.startsWith(root + path.sep)) return '';
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > 512 * 1024) return '';
+    const cacheKey = `${file}|${stat.mtimeMs}|${stat.size}`;
+    const cached = extensionIconCache.get(cacheKey);
+    if (cached) return cached;
+    const dataUrl = `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`;
+    if (extensionIconCache.size > 100) extensionIconCache.clear();
+    extensionIconCache.set(cacheKey, dataUrl);
+    return dataUrl;
+  } catch {
+    return '';
+  }
+}
+
 function publicExtensions() {
   return extensions.map((entry) => ({
     path: entry.path,
     enabled: entry.enabled,
+    pinned: Boolean(entry.pinned),
     name: entry.name || entry.path,
     version: entry.version,
     popup: entry.popup,
+    title: entry.title || '',
+    iconUrl: extensionIconDataUrl(entry),
     error: entry.error || '',
   }));
 }
@@ -2105,7 +2914,11 @@ async function loadExtensionInto(ses, entry) {
 function removeExtensionFrom(ses, entry) {
   const map = loadedMapFor(ses);
   const key = extensionPathKey(entry.path);
-  const id = map.get(key) || entry.id;
+  // そのセッションに実際に読み込んだ拡張だけを外す。読み込んでいない
+  // セッション（既定のシークレット等）へ removeExtension を呼ぶと
+  // Chromium側で落ちる経路になるため、記録に無いものは触らない。
+  if (!map.has(key)) return;
+  const id = map.get(key);
   map.delete(key);
   if (!id) return;
   try { ses.removeExtension(id); } catch { /* 既に無い等は無視 */ }
@@ -2179,9 +2992,12 @@ async function pickExtensionDir(ctx) {
   const entry = {
     path: dir,
     enabled: true,
+    pinned: false,
     name: info.name || path.basename(dir),
     version: info.version,
     popup: info.popup,
+    icon: info.icon,
+    title: info.title,
     id: '',
     error: '',
   };
@@ -2201,8 +3017,32 @@ async function setExtensionEnabled(extPath, enabled) {
   if (!entry) return;
   entry.enabled = Boolean(enabled);
   if (entry.enabled) entry.error = '';
+  if (!entry.enabled) {
+    for (const ctx of windows) {
+      if (extensionPathKey(ctx.extPopupPath) === extensionPathKey(entry.path)) {
+        closeExtensionPopup(ctx);
+      }
+    }
+  }
   saveExtensions();
   await syncAllExtensionSessions();
+}
+
+function setExtensionPinned(extPath, pinned) {
+  const entry = extensions.find(
+    (e) => extensionPathKey(e.path) === extensionPathKey(extPath),
+  );
+  if (!entry) return;
+  entry.pinned = Boolean(pinned);
+  if (!entry.pinned) {
+    for (const ctx of windows) {
+      if (extensionPathKey(ctx.extPopupPath) === extensionPathKey(entry.path)) {
+        closeExtensionPopup(ctx);
+      }
+    }
+  }
+  saveExtensions();
+  sendDataState(true);
 }
 
 async function removeExtensionEntry(extPath) {
@@ -2211,32 +3051,17 @@ async function removeExtensionEntry(extPath) {
   );
   if (index < 0) return;
   const [entry] = extensions.splice(index, 1);
+  for (const ctx of windows) {
+    if (extensionPathKey(ctx.extPopupPath) === extensionPathKey(entry.path)) {
+      closeExtensionPopup(ctx);
+    }
+  }
   removeExtensionFrom(session.defaultSession, entry);
   for (const ctx of windows) {
     if (ctx.incognito && ctx.session) removeExtensionFrom(ctx.session, entry);
   }
   saveExtensions();
   sendDataState(true);
-}
-
-// ポップアップ（browser action）は小窓ではなく新しいタブで開く簡易対応。
-// ツールバーに拡張ボタンを並べる形は未対応。
-async function openExtensionPopup(ctx, extPath) {
-  const entry = extensions.find(
-    (e) => extensionPathKey(e.path) === extensionPathKey(extPath),
-  );
-  if (!entry || !entry.enabled || !entry.popup) return;
-  if (ctx.incognito && !settings.extensionsInIncognito) {
-    toast(ctx, 'シークレットでは拡張が無効です（設定で有効にできます）');
-    return;
-  }
-  const ses = ctx.incognito && ctx.session ? ctx.session : session.defaultSession;
-  if (!(await loadExtensionInto(ses, entry)) || !entry.id) {
-    toast(ctx, `拡張を読み込めませんでした: ${entry.name}`);
-    sendDataState(true);
-    return;
-  }
-  createTab(ctx, `chrome-extension://${entry.id}/${entry.popup}`);
 }
 
 // ---------- ショートカット ----------
@@ -2840,7 +3665,36 @@ function restoreTabs(ctx) {
   activateTab(ctx, created[activeIndex].id);
 }
 
-function createWindow({ incognito = false, restore = false, initialUrls = [] } = {}) {
+function createWindow(options = {}) {
+  const before = new Set(windows);
+  try {
+    return createWindowInner(options);
+  } catch (error) {
+    // シークレット生成等で例外が出てもアプリ全体を落とさない。
+    // 作りかけのウィンドウは片付けて、既存ウィンドウへ知らせる。
+    diag('create-window-failed', {
+      incognito: Boolean(options.incognito),
+      error: String(error && error.message ? error.message : error).slice(0, 300),
+    });
+    for (const ctx of [...windows]) {
+      if (before.has(ctx)) continue;
+      windows.delete(ctx);
+      try {
+        if (ctx.win && !ctx.win.isDestroyed()) ctx.win.destroy();
+      } catch { /* 片付け失敗は無視 */ }
+      ctx.win = null;
+    }
+    const existing = [...windows].find((c) => c.win && !c.win.isDestroyed());
+    if (existing) {
+      toast(existing, options.incognito
+        ? 'シークレットウィンドウを開けませんでした'
+        : 'ウィンドウを開けませんでした');
+    }
+    return null;
+  }
+}
+
+function createWindowInner({ incognito = false, restore = false, initialUrls = [] } = {}) {
   const windowId = nextWindowId++;
   // シークレットは persist: を付けないパーティション＝メモリ上だけ。
   // ウィンドウごとに分けて、閉じたら中身を消す。
@@ -2866,6 +3720,18 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     webstoreBadgeView: null, // ウェブストア判定バッジの透明オーバーレイ
     webstoreBadgeId: '', // 表示中の拡張ID（''なら非表示）
     webstoreBadgeHeight: 64,
+    extPopupView: null, // 固定拡張のポップアップ（オーバーレイ）
+    extPopupCatcherView: null, // ポップアップ外クリックを受ける透明View
+    extPopupPath: '', // 表示中の拡張パス（''なら非表示）
+    extPopupAnchor: null, // アイコンの位置 { centerX }
+    extPopupSize: { width: 380, height: 480 },
+    extPopupMeasureTimer: null,
+    translatePopupView: null, // 選択テキスト翻訳のポップアップ
+    translatePopupOpen: false,
+    translatePopupHeight: 160,
+    devtools: { open: false, dock: 'bottom', bottomSize: 300, rightSize: 440 },
+    devtoolsBarView: null, // DevTools上部のtamagoバー
+    devtoolsBarReady: null,
     closedTabs: [],
     downloads: [], // シークレット用（メモリ上だけ）
     pseudoMaximized: false,
@@ -2881,9 +3747,15 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
   // シークレットへの拡張読み込みは設定次第（既定オフ）。初期タブは
   // 内部ページなので、読み込み完了を待たずに開いてよい。
   if (incognito) {
-    syncExtensionsForSession(ses, true)
+    // 拡張の同期失敗でシークレットウィンドウ自体を落とさない
+    Promise.resolve()
+      .then(() => syncExtensionsForSession(ses, true))
       .then(() => sendDataState(true))
-      .catch(() => {});
+      .catch((error) => {
+        diag('incognito-extension-sync-failed', {
+          error: String(error && error.message ? error.message : error).slice(0, 200),
+        });
+      });
   }
 
   const offset = (windowId - 1) % 6 * 28;
@@ -2924,9 +3796,9 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     layout(ctx);
     sendMaximized(ctx);
   });
-  ctx.win.on('resize', () => { closeTabMenu(ctx); trackWindowBounds(ctx); positionWebstoreBadge(ctx); });
+  ctx.win.on('resize', () => { closeTabMenu(ctx); trackWindowBounds(ctx); layout(ctx); });
   ctx.win.on('move', () => { closeTabMenu(ctx); trackWindowBounds(ctx); });
-  ctx.win.on('blur', () => { closeTabMenu(ctx); hideAddressSuggest(ctx, true); });
+  ctx.win.on('blur', () => { closeTabMenu(ctx); hideAddressSuggest(ctx, true); closeExtensionPopup(ctx); closeTranslatePopup(ctx); });
   ctx.win.on('restore', () => { attachActiveView(ctx); sendMaximized(ctx); });
   ctx.win.on('focus', () => attachActiveView(ctx));
   ctx.win.on('close', () => {
@@ -3614,6 +4486,7 @@ function applySettings({ zoomChanged = false } = {}) {
     }
     refitPseudoMaximize(ctx);
     updateWebstoreBadge(ctx);
+    if (ctx.devtools.open) sendDevToolsBarInit(ctx);
   }
   sendDataState(true);
 }
@@ -3701,6 +4574,73 @@ ipcMain.on('extensions:remove', (event, extPath) => withCtx(event, () => {
 ipcMain.on('extensions:open-popup', (event, extPath) => withCtx(event, (ctx) => {
   openExtensionPopup(ctx, String(extPath || '')).catch(() => {});
 }));
+ipcMain.on('extensions:set-pinned', (event, extPath, pinned) => withCtx(event, () => {
+  setExtensionPinned(String(extPath || ''), Boolean(pinned));
+}));
+// トップバーの固定アイコンから。アイコン位置をアンカーとして渡す
+ipcMain.on('extensions:open-pinned', (event, extPath, anchor) => withCtx(event, (ctx) => {
+  const centerX = anchor && Number.isFinite(Number(anchor.centerX))
+    ? Number(anchor.centerX)
+    : null;
+  openExtensionPopup(
+    ctx,
+    String(extPath || ''),
+    centerX === null ? null : { centerX },
+  ).catch(() => {});
+}));
+ipcMain.on('nav:toggle-translate', (event) => withCtx(event, (ctx) => {
+  togglePageTranslation(ctx, ctx.tabs.get(ctx.activeTabId)).catch(() => {});
+}));
+// ポップアップ外クリック（透明キャッチャー）と翻訳ポップアップの操作。
+// 送信元がそのウィンドウのオーバーレイViewであることを確認する。
+function withOverlayCtx(event, viewKey, fn) {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return;
+  for (const ctx of windows) {
+    const view = ctx[viewKey];
+    if (view && !view.webContents.isDestroyed() && view.webContents === event.sender) {
+      fn(ctx);
+      return;
+    }
+  }
+}
+ipcMain.on('ui:extension-popup-close', (event) => {
+  withOverlayCtx(event, 'extPopupCatcherView', (ctx) => closeExtensionPopup(ctx));
+});
+ipcMain.on('ui:translate-popup-close', (event) => {
+  withOverlayCtx(event, 'translatePopupView', (ctx) => closeTranslatePopup(ctx));
+});
+ipcMain.on('ui:translate-popup-height', (event, height) => {
+  withOverlayCtx(event, 'translatePopupView', (ctx) => {
+    const value = Math.round(Number(height) || 0);
+    if (value > 0 && value !== ctx.translatePopupHeight) {
+      ctx.translatePopupHeight = Math.min(value, 600);
+      positionTranslatePopup(ctx);
+    }
+  });
+});
+// DevToolsバーの操作（閉じる／ドック切替／境界ドラッグ）
+ipcMain.on('ui:devtools-bar-action', (event, action) => {
+  withOverlayCtx(event, 'devtoolsBarView', (ctx) => {
+    if (action === 'close') {
+      toggleDevTools(ctx, ctx.tabs.get(ctx.activeTabId));
+    } else if (action === 'dock-bottom' || action === 'dock-right') {
+      setDevToolsDock(ctx, action === 'dock-right' ? 'right' : 'bottom');
+    }
+  });
+});
+ipcMain.on('ui:devtools-bar-resize', (event, payload) => {
+  withOverlayCtx(event, 'devtoolsBarView', (ctx) => {
+    if (!payload) return;
+    resizeDevTools(
+      ctx,
+      Number(payload.deltaX) || 0,
+      Number(payload.deltaY) || 0,
+      Number(payload.startSize) || (ctx.devtools.dock === 'right'
+        ? ctx.devtools.rightSize
+        : ctx.devtools.bottomSize),
+    );
+  });
+});
 ipcMain.handle('webstore:assess', async (event, id) => {
   const ctx = webstoreCtxFromSender(event, String(id || ''));
   // シークレットではバッジ自体を出さない（判定通信もしない）
@@ -3765,7 +4705,7 @@ function internalCtxFromSender(event) {
 // ホストごとに使える内部APIを絞る。typing / newtab / error / 未知ホストに
 // 設定変更や履歴全消去の権限は渡さない。
 const INTERNAL_API_ALLOW = {
-  settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open', 'pickExtension', 'setExtensionEnabled', 'removeExtension', 'openExtensionPopup'],
+  settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open', 'pickExtension', 'setExtensionEnabled', 'removeExtension', 'openExtensionPopup', 'setExtensionPinned'],
   history: ['getState', 'open', 'removeHistory', 'clearHistory'],
   bookmarks: ['getState', 'open', 'addBookmark', 'removeBookmark'],
   downloads: ['getState', 'open', 'downloadOpenFolder', 'downloadOpenFile', 'downloadCancel', 'downloadClearFinished'],
@@ -3853,6 +4793,11 @@ ipcMain.on('internal:remove-extension', (event, extPath) => {
 ipcMain.on('internal:open-extension-popup', (event, extPath) => {
   const ctx = internalAllowed(event, 'openExtensionPopup');
   if (ctx) openExtensionPopup(ctx, String(extPath || '')).catch(() => {});
+});
+ipcMain.on('internal:set-extension-pinned', (event, extPath, pinned) => {
+  if (internalAllowed(event, 'setExtensionPinned')) {
+    setExtensionPinned(String(extPath || ''), Boolean(pinned));
+  }
 });
 ipcMain.on('internal:open', (event, url, options) => {
   const ctx = internalAllowed(event, 'open');
