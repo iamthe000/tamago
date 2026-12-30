@@ -1146,7 +1146,7 @@ body.sidebar-collapsed #sidebar-actions .icon-sunglasses { width: 30px; height: 
 .swatch-sakura { background: #f7dbe4; }
 .swatch-sora { background: #d3e4f5; }
 .swatch-yoru { background: #3c3a4a; }
-#setting-download-dir-clear { margin-top: 10px; margin-left: 6px; }
+#setting-download-dir-clear { margin-top: 10px; }
 
 /* 狭いウィンドウでパネルを開くと右側アイコンが切れるため検索ピルを畳む */
 @media (max-width: 1080px) {
