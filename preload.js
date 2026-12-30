@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   stop: () => ipcRenderer.send('nav:stop'),
   find: (text, options) => ipcRenderer.send('find:query', text, options || {}),
   findStop: () => ipcRenderer.send('find:stop'),
+  togglePip: () => ipcRenderer.send('nav:toggle-pip'),
 
   // ブックマーク・履歴・ダウンロード・設定
   toggleCurrentBookmark: () => ipcRenderer.send('bookmark:toggle-current'),

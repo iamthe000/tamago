@@ -5,6 +5,12 @@ const { pathToFileURL } = require('url');
 const { shimSource: passkeyShimSource } = require('./webauthn-shim');
 const { installerSizeBytes, requiredStorage, evaluateStorage } = require('./update-guard');
 const { nextWheelZoom } = require('./zoom');
+const { PIP_TOGGLE_SOURCE } = require('./pip');
+const {
+  boundsEqual,
+  maximizedBoundsFor: maximizedBoundsForDisplays,
+  restoreBoundsWithinWorkAreas,
+} = require('./window-bounds');
 
 app.setName('tamago');
 
@@ -613,6 +619,8 @@ function sendState(ctx) {
     canGoBack: canGoBack(wc),
     canGoForward: canGoForward(wc),
     loading: active ? active.loading : false,
+    hasVideo: Boolean(active && active.hasVideo),
+    pipActive: Boolean(active && active.pipActive),
   });
 }
 
@@ -1355,7 +1363,13 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
     sendState(ctx);
     saveSession(ctx);
   };
-  wc.on('did-navigate', onNavigate);
+  wc.on('did-navigate', (event, targetUrl) => {
+    // フル遷移では動画の有無は仕切り直し（新しいpreloadが報告し直す）。
+    // SPA内遷移では動画が残ることがあるのでリセットしない
+    tab.hasVideo = false;
+    tab.pipActive = false;
+    onNavigate(event, targetUrl);
+  });
   wc.on('did-navigate-in-page', onNavigate);
   wc.on('did-start-loading', () => {
     if (!alive()) return;
@@ -1589,6 +1603,8 @@ function createTab(ctx, url, { activate = true, lazy = false, title = '', favico
     lastHistoryUrl: '',
     internalRetryCount: 0,
     zoomFactor: null, // 手動ズーム倍率（nullは既定ズーム）
+    hasVideo: false, // PiPボタンを出すかどうか（preloadが報告）
+    pipActive: false,
     crashCount: 0,
     lastCrashAt: 0,
   };
@@ -1718,7 +1734,10 @@ function sleepTab(ctx, tab) {
   if (!tab.view || tab.id === ctx.activeTabId) return;
   if (tab.loading) return;
   if (tab.view.webContents.isCurrentlyAudible()) return; // 音が鳴っているタブは休ませない
+  if (tab.pipActive) return; // PiP表示中のタブも休ませない
   tab.pendingUrl = tab.url;
+  tab.hasVideo = false;
+  tab.pipActive = false;
   tab.sleeping = true;
   const view = tab.view;
   tab.view = null;
@@ -1758,6 +1777,35 @@ function setTabZoom(ctx, tab, factor) {
       defaultPercent: Math.round(settings.defaultZoom * 100),
       isDefault: tab.zoomFactor === null,
     });
+  }
+}
+
+// ---------- ピクチャーインピクチャー ----------
+// トップバーのPiPボタン／Alt+Pから、再生中（なければ一番大きい）動画を
+// PiP表示する。iframe内の動画にも届くよう全フレームで試す。
+// executeJavaScriptの第2引数でユーザー操作として実行する
+// （requestPictureInPictureはユーザー操作が要る）。
+async function togglePictureInPicture(ctx) {
+  const active = ctx.tabs.get(ctx.activeTabId);
+  if (!active || !active.view || active.view.webContents.isDestroyed()) return;
+  const wc = active.view.webContents;
+  const frames = wc.mainFrame ? wc.mainFrame.framesInSubtree : [wc.mainFrame];
+  let result = 'none';
+  for (const frame of frames) {
+    if (!frame) continue;
+    try {
+      result = await frame.executeJavaScript(PIP_TOGGLE_SOURCE, true);
+    } catch {
+      result = 'error:execute';
+    }
+    if (result === 'entered' || result === 'exited') break;
+  }
+  if (result === 'entered' || result === 'exited') {
+    active.pipActive = result === 'entered';
+    sendState(ctx);
+  } else if (ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('ui:toast',
+      result === 'none' ? '再生できる動画が見つかりませんでした' : 'PiP表示できませんでした');
   }
 }
 
@@ -1842,6 +1890,9 @@ function attachShortcuts(ctx, wc) {
       const ids = [...ctx.tabs.keys()];
       const target = key === '9' ? ids[ids.length - 1] : ids[Number(key) - 1];
       if (target !== undefined) activateTab(ctx, target);
+    } else if (input.alt && !mod && key === 'p') {
+      event.preventDefault();
+      togglePictureInPicture(ctx);
     } else if (input.alt && key === 'arrowleft') {
       event.preventDefault();
       const active = activeTab();
@@ -2018,13 +2069,15 @@ function setupSessionHandlers(ses, fixedCtx) {
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const requestingUrl = (details && details.requestingUrl)
       || (wc && !wc.isDestroyed() ? wc.getURL() : '');
-    callback(webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(requestingUrl));
+    callback(permission === 'picture-in-picture'
+      || (webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(requestingUrl)));
   });
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const origin = requestingOrigin
       || (details && details.requestingUrl)
       || (wc && !wc.isDestroyed() ? wc.getURL() : '');
-    return webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(origin);
+    return permission === 'picture-in-picture'
+      || (webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(origin));
   });
   if (ses.setDisplayMediaRequestHandler) {
     ses.setDisplayMediaRequestHandler((_request, callback) => callback({}));
@@ -2130,39 +2183,22 @@ function setupSessionHandlers(ses, fixedCtx) {
 // workArea が画面全体（bounds）と一致する＝タスクバー分が引かれていない
 // 場合は、下端に設定の余白（既定48px）を残して最大化する。
 // workArea が正しくタスクバーを除いている環境では余分な余白は作らない。
-function boundsEqual(a, b, tolerance = 0) {
-  return Boolean(a && b)
-    && Math.abs(a.x - b.x) <= tolerance
-    && Math.abs(a.y - b.y) <= tolerance
-    && Math.abs(a.width - b.width) <= tolerance
-    && Math.abs(a.height - b.height) <= tolerance;
-}
-
-// 復元先が画面外（モニタ構成変更後など）にならないよう作業領域に収める
-function clampBoundsToWorkArea(bounds) {
-  if (!bounds) return bounds;
-  const display = screen.getDisplayMatching(bounds);
-  const area = display.workArea;
-  const width = Math.min(bounds.width, area.width);
-  const height = Math.min(bounds.height, area.height);
-  return {
-    x: Math.min(Math.max(bounds.x, area.x), area.x + area.width - width),
-    y: Math.min(Math.max(bounds.y, area.y), area.y + area.height - height),
-    width,
-    height,
-  };
-}
-
 function maximizedBoundsFor(bounds) {
-  const display = bounds
-    ? screen.getDisplayMatching(bounds)
-    : screen.getPrimaryDisplay();
-  const area = { ...display.workArea };
-  if (boundsEqual(area, display.bounds)) {
-    const margin = settings.maximizeBottomMargin;
-    area.height = Math.max(200, area.height - margin);
-  }
-  return area;
+  return maximizedBoundsForDisplays(
+    bounds,
+    screen.getAllDisplays(),
+    screen.getPrimaryDisplay(),
+    settings.maximizeBottomMargin,
+  );
+}
+
+// 復元先は最大化前の位置・サイズそのまま（ほぼ画面外のときだけ収める）
+function restoreBoundsFor(bounds) {
+  return restoreBoundsWithinWorkAreas(
+    bounds,
+    screen.getAllDisplays(),
+    screen.getPrimaryDisplay(),
+  );
 }
 
 function isMaximizedLike(ctx) {
@@ -2176,22 +2212,75 @@ function sendMaximized(ctx) {
   }
 }
 
+// プログラム側のsetBoundsで発生するresize/moveを、ユーザーのドラッグと
+// 誤認しないための猶予。以前は最大化直後のイベント（途中のboundsや、
+// DPIスケーリング・見えない枠の分だけ目標とずれたbounds）を
+// 「動かされた」と判定して疑似最大化を即解除し、restoreBoundsまで
+// 捨てていた。そのため次に最大化ボタンを押すと最大化中のboundsが
+// 復元先として保存され、元のサイズに戻らなくなっていた。
+const BOUNDS_CHANGE_GRACE_MS = 400;
+
+function clearBoundsChange(ctx) {
+  if (ctx.boundsChange && ctx.boundsChange.timer) {
+    clearTimeout(ctx.boundsChange.timer);
+  }
+  ctx.boundsChange = null;
+}
+
+// kind: 'maximize' | 'restore' | 'convert'
+// 猶予が過ぎても目標と一致しない場合は、DPI等の丸めでずれた実boundsを
+// 正として受け入れる（最大化状態は維持する）。
+function setWindowBoundsProgrammatically(ctx, bounds, kind) {
+  if (!ctx.win || ctx.win.isDestroyed() || !bounds) return;
+  clearBoundsChange(ctx);
+  const expected = { ...bounds };
+  const change = { expected, kind, timer: null };
+  ctx.boundsChange = change;
+  change.timer = setTimeout(() => {
+    if (ctx.boundsChange !== change) return;
+    ctx.boundsChange = null;
+    if (!ctx.win || ctx.win.isDestroyed()) return;
+    if (kind === 'maximize' && ctx.pseudoMaximized) {
+      ctx.maximizedBounds = ctx.win.getBounds();
+    } else if (kind === 'restore') {
+      // 実boundsが丸めで1pxずれていても、次回最大化の復元先は
+      // 元のboundsのままにして、繰り返しでずれていかないようにする
+      ctx.lastNormalBounds = expected;
+    }
+    layout(ctx);
+  }, BOUNDS_CHANGE_GRACE_MS);
+  if (change.timer.unref) change.timer.unref();
+  ctx.win.setBounds(expected);
+}
+
 function enterPseudoMaximize(ctx, fromBounds) {
   if (!ctx.win || ctx.win.isDestroyed()) return;
-  ctx.restoreBounds = fromBounds || ctx.lastNormalBounds || ctx.win.getBounds();
+  const current = ctx.win.getBounds();
+  // 復元直後など、現在boundsが直前の通常boundsとほぼ同じ場合は
+  // 丸めでずれた実boundsではなく保存済みの通常boundsを復元先にする
+  const base = fromBounds
+    || (ctx.lastNormalBounds && boundsEqual(current, ctx.lastNormalBounds, 2)
+      ? ctx.lastNormalBounds
+      : current);
+  ctx.restoreBounds = { ...base };
+  ctx.lastNormalBounds = { ...base };
   ctx.pseudoMaximized = true;
   ctx.maximizedBounds = maximizedBoundsFor(ctx.restoreBounds);
-  ctx.win.setBounds(ctx.maximizedBounds);
+  setWindowBoundsProgrammatically(ctx, ctx.maximizedBounds, 'maximize');
   layout(ctx);
   sendMaximized(ctx);
 }
 
 function exitPseudoMaximize(ctx) {
   if (!ctx.win || ctx.win.isDestroyed()) return;
+  const target = ctx.restoreBounds ? restoreBoundsFor(ctx.restoreBounds) : null;
   ctx.pseudoMaximized = false;
   ctx.maximizedBounds = null;
-  if (ctx.restoreBounds) ctx.win.setBounds(clampBoundsToWorkArea(ctx.restoreBounds));
   ctx.restoreBounds = null;
+  if (target) {
+    ctx.lastNormalBounds = { ...target };
+    setWindowBoundsProgrammatically(ctx, target, 'restore');
+  }
   layout(ctx);
   sendMaximized(ctx);
 }
@@ -2203,7 +2292,7 @@ function toggleMaximize(ctx) {
   } else if (ctx.win.isMaximized()) {
     ctx.win.unmaximize();
   } else {
-    enterPseudoMaximize(ctx, ctx.win.getBounds());
+    enterPseudoMaximize(ctx);
   }
 }
 
@@ -2219,8 +2308,11 @@ function handleNativeMaximize(ctx) {
     sendMaximized(ctx);
     return;
   }
-  const fromBounds = ctx.lastNormalBounds || current;
+  const fromBounds = ctx.lastNormalBounds ? { ...ctx.lastNormalBounds } : current;
   ctx.suppressUnmaximize = true;
+  // unmaximizeに伴うresize/moveでlastNormalBoundsを上書きさせない
+  clearBoundsChange(ctx);
+  ctx.boundsChange = { expected: fromBounds, kind: 'convert', timer: null };
   ctx.win.unmaximize();
   setImmediate(() => {
     ctx.suppressUnmaximize = false;
@@ -2232,9 +2324,25 @@ function handleNativeMaximize(ctx) {
 function trackWindowBounds(ctx) {
   if (!ctx.win || ctx.win.isDestroyed() || ctx.win.isMaximized()) return;
   const bounds = ctx.win.getBounds();
+  if (ctx.boundsChange) {
+    // プログラム側の変更の途中。目標に届いたら実boundsを受け入れて終了、
+    // 届くまでは最大化状態も復元先も触らない
+    if (boundsEqual(bounds, ctx.boundsChange.expected, 4)) {
+      const { kind, expected } = ctx.boundsChange;
+      clearBoundsChange(ctx);
+      if (kind === 'maximize' && ctx.pseudoMaximized) {
+        ctx.maximizedBounds = bounds;
+      } else if (kind === 'restore') {
+        ctx.lastNormalBounds = { ...expected };
+      }
+    }
+    layout(ctx);
+    return;
+  }
   if (ctx.pseudoMaximized) {
     if (!boundsEqual(bounds, ctx.maximizedBounds, 4)) {
-      // ドラッグ等で動かされたら疑似最大化を解除したものとして扱う
+      // ドラッグ等で動かされたら疑似最大化を解除したものとして扱う。
+      // 動かした先のboundsがそのまま通常boundsになる
       ctx.pseudoMaximized = false;
       ctx.maximizedBounds = null;
       ctx.restoreBounds = null;
@@ -2244,6 +2352,15 @@ function trackWindowBounds(ctx) {
   } else {
     ctx.lastNormalBounds = bounds;
   }
+  layout(ctx);
+}
+
+// 疑似最大化中に作業領域が変わった（解像度変更・下余白設定変更）場合の
+// 合わせ直し。復元先は変えない
+function refitPseudoMaximize(ctx) {
+  if (!ctx.pseudoMaximized || !ctx.win || ctx.win.isDestroyed()) return;
+  ctx.maximizedBounds = maximizedBoundsFor(ctx.restoreBounds || ctx.win.getBounds());
+  setWindowBoundsProgrammatically(ctx, ctx.maximizedBounds, 'maximize');
   layout(ctx);
 }
 
@@ -2319,6 +2436,7 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     maximizedBounds: null,
     lastNormalBounds: null,
     suppressUnmaximize: false,
+    boundsChange: null, // プログラム側setBoundsの猶予管理
     sessionSaveTimer: null,
   };
   windows.add(ctx);
@@ -2354,9 +2472,11 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
   ctx.win.on('maximize', () => handleNativeMaximize(ctx));
   ctx.win.on('unmaximize', () => {
     if (ctx.suppressUnmaximize) return;
-    ctx.pseudoMaximized = false;
-    ctx.maximizedBounds = null;
-    ctx.restoreBounds = null;
+    if (ctx.pseudoMaximized) {
+      // 疑似最大化中にOS側の復元が来たら、保存済みの復元先へ戻す
+      exitPseudoMaximize(ctx);
+      return;
+    }
     layout(ctx);
     sendMaximized(ctx);
   });
@@ -2370,6 +2490,7 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
     if (!ctx.incognito) flushHistory();
   });
   ctx.win.on('closed', () => {
+    clearBoundsChange(ctx);
     windows.delete(ctx);
     // シークレットの中身は閉じたら消す
     if (incognito) {
@@ -2405,11 +2526,7 @@ function createWindow({ incognito = false, restore = false, initialUrls = [] } =
 // ディスプレイ構成や解像度が変わったら、疑似最大化中は合わせ直す
 function onDisplayMetricsChanged() {
   for (const ctx of windows) {
-    if (ctx.pseudoMaximized && ctx.win && !ctx.win.isDestroyed()) {
-      ctx.maximizedBounds = maximizedBoundsFor(ctx.restoreBounds || ctx.win.getBounds());
-      ctx.win.setBounds(ctx.maximizedBounds);
-      layout(ctx);
-    }
+    refitPseudoMaximize(ctx);
   }
 }
 
@@ -2714,6 +2831,24 @@ ipcMain.on('tab:wheel-zoom', (event, deltaY) => {
     }
   }
 });
+// 動画の有無・PiP状態（タブ用preloadから）。送信元が実在するタブの
+// WebContentsであることを確認する（iframe内動画の報告も受ける）
+ipcMain.on('tab:video-state', (event, state) => {
+  for (const ctx of windows) {
+    const tab = [...ctx.tabs.values()].find(
+      (t) => t.view && t.view.webContents === event.sender,
+    );
+    if (tab) {
+      tab.hasVideo = Boolean(state && state.hasVideo);
+      tab.pipActive = Boolean(state && state.pipActive);
+      if (tab.id === ctx.activeTabId) sendState(ctx);
+      return;
+    }
+  }
+});
+ipcMain.on('nav:toggle-pip', (event) => withCtx(event, (ctx) => {
+  togglePictureInPicture(ctx);
+}));
 ipcMain.on('ui:tab-menu-open', (event, tabId, x, y) => withCtx(event, (ctx) => {
   openTabMenu(ctx, tabId, x, y);
 }));
@@ -2921,11 +3056,7 @@ function applySettings({ zoomChanged = false } = {}) {
         if (tab.view) tab.view.webContents.setZoomFactor(settings.defaultZoom);
       }
     }
-    if (ctx.pseudoMaximized && ctx.win && !ctx.win.isDestroyed()) {
-      ctx.maximizedBounds = maximizedBoundsFor(ctx.restoreBounds || ctx.win.getBounds());
-      ctx.win.setBounds(ctx.maximizedBounds);
-      layout(ctx);
-    }
+    refitPseudoMaximize(ctx);
   }
   sendDataState(true);
 }
