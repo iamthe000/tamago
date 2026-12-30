@@ -224,6 +224,21 @@ macOSとWindowsのコード署名は証明書をGitHub ActionsのSecretsに設�
 署名情報がない開発ビルドは、OSの警告が出たり、macOSでNotarizationされなかったりする。
 詳しい手順は [RELEASE.md](RELEASE.md) を参照。
 
+macOS用DMG/ZIPは、GitHub ActionsのmacOS runnerが空いているときに別Workflowで
+既存Releaseへ追加する。macOS用パッケージがまだ無い場合は、AppImageをmacOSで
+実行するのではなく、ソースからmacOS用Electronを取得して起動できる。
+
+```sh
+git clone https://github.com/iamthe000/tamago.git
+cd tamago
+git checkout v0.2.14
+npm ci
+npm start
+```
+
+Node.js 22.12以降が必要。`npm ci` は実行したOSに合ったElectron本体を取得するため、
+macOS上ではmacOS用のtamagoとして起動する。
+
 ## クラッシュ報告
 
 ElectronのCrashpadでクラッシュ情報をローカルに記録する。設定画面の「GitHub Issueを作成する」から、
