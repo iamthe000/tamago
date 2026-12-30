@@ -34,7 +34,7 @@ const PANEL_TITLES = {
 let lastActiveId = null;
 let currentUrl = '';
 let addressDirty = false;
-let dataState = { settings: {}, bookmarks: [], history: [], downloads: [], incognito: false };
+let dataState = { settings: {}, bookmarks: [], history: [], downloads: [], extensions: [], incognito: false };
 let openPanelName = null;
 let sidebarCollapsed = false;
 let incognito = false;
@@ -739,6 +739,51 @@ document.getElementById('history-clear').addEventListener('click', () => {
   if (window.confirm('履歴をすべて消しますか？')) api.clearHistory();
 });
 
+// ---------- 拡張機能 ----------
+function renderExtensions() {
+  const list = document.getElementById('extension-list');
+  if (!list) return;
+  list.replaceChildren();
+  for (const ext of dataState.extensions || []) {
+    const li = document.createElement('li');
+    li.className = 'list-item extension-item';
+    const main = document.createElement('div');
+    main.className = 'list-item-main';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'list-item-title';
+    titleEl.textContent = ext.version ? `${ext.name} ${ext.version}` : ext.name;
+    const subEl = document.createElement('div');
+    subEl.className = 'list-item-sub';
+    subEl.textContent = ext.error ? `読み込みエラー: ${ext.error}` : ext.path;
+    subEl.title = subEl.textContent;
+    main.append(titleEl, subEl);
+    if (ext.popup && ext.enabled) {
+      const actions = document.createElement('div');
+      actions.className = 'download-actions';
+      const popupButton = document.createElement('button');
+      popupButton.type = 'button';
+      popupButton.textContent = 'ポップアップを開く';
+      popupButton.addEventListener('click', () => api.openExtensionPopup(ext.path));
+      actions.appendChild(popupButton);
+      main.appendChild(actions);
+    }
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.className = 'extension-toggle';
+    toggle.checked = Boolean(ext.enabled);
+    toggle.title = ext.enabled ? '無効にする' : '有効にする';
+    toggle.setAttribute('aria-label', `${ext.name}を有効にする`);
+    toggle.addEventListener('change', () => api.setExtensionEnabled(ext.path, toggle.checked));
+    const del = document.createElement('button');
+    del.className = 'list-item-delete extension-delete';
+    del.innerHTML = CLOSE_ICON;
+    del.title = '削除';
+    del.addEventListener('click', () => api.removeExtension(ext.path));
+    li.append(main, toggle, del);
+    list.appendChild(li);
+  }
+}
+
 // ---------- 設定 ----------
 // スライダーや色の連続変更はまとめて送る
 let pendingSettings = {};
@@ -815,6 +860,8 @@ const settingEls = {
   autoUpdateCheck: document.getElementById('setting-auto-update'),
   addressSuggest: document.getElementById('setting-address-suggest'),
   animations: document.getElementById('setting-animations'),
+  extensionsInIncognito: document.getElementById('setting-extensions-incognito'),
+  webstoreBadge: document.getElementById('setting-webstore-badge'),
   homeUrl: document.getElementById('setting-home-url'),
 };
 
@@ -857,6 +904,13 @@ function renderSettings() {
     settingEls.animations.checked = settings.animations !== false;
   }
   document.body.classList.toggle('animations', settings.animations !== false);
+  if (settingEls.extensionsInIncognito
+    && document.activeElement !== settingEls.extensionsInIncognito) {
+    settingEls.extensionsInIncognito.checked = Boolean(settings.extensionsInIncognito);
+  }
+  if (settingEls.webstoreBadge && document.activeElement !== settingEls.webstoreBadge) {
+    settingEls.webstoreBadge.checked = settings.webstoreBadge !== false;
+  }
   updateSettingValueLabels(settings);
 }
 
@@ -947,6 +1001,15 @@ settingEls.autoUpdateCheck.addEventListener('change', () => {
 settingEls.animations.addEventListener('change', () => {
   document.body.classList.toggle('animations', settingEls.animations.checked);
   api.updateSettings({ animations: settingEls.animations.checked });
+});
+document.getElementById('setting-extension-pick').addEventListener('click', () => {
+  api.pickExtension();
+});
+settingEls.extensionsInIncognito.addEventListener('change', () => {
+  api.updateSettings({ extensionsInIncognito: settingEls.extensionsInIncognito.checked });
+});
+settingEls.webstoreBadge.addEventListener('change', () => {
+  api.updateSettings({ webstoreBadge: settingEls.webstoreBadge.checked });
 });
 settingEls.addressSuggest.addEventListener('change', () => {
   if (!settingEls.addressSuggest.checked) closeAddressSuggest();
@@ -1050,6 +1113,7 @@ api.onDataState((state) => {
   updateDownloadIndicator(state.downloads);
   renderIfChanged('history', state.history, renderHistory);
   renderIfChanged('settings', state.settings, renderSettings);
+  renderIfChanged('extensions', state.extensions, renderExtensions);
   if (document.body.classList.contains('booting')) {
     // 起動時だけ、トップバーがコンテンツパネルの下から滑り出てくる。
     // アニメーション設定オフのときは最初から定位置に出す。

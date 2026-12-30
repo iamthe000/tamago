@@ -239,6 +239,21 @@
           </label>
           <p class="panel-note">履歴とブックマークから候補を出します。シークレットウィンドウでは履歴候補は出しません。オフにすると候補は一切出ません。</p>
 
+          <h3>拡張機能</h3>
+          <p class="panel-note">Chrome拡張は、展開済みフォルダ（manifest.jsonのあるフォルダ）だけ読み込めます。Chromeウェブストアから直接インストールはできません。対応APIはElectronのサブセット（content script、tabs、storage、webRequestの一部等）で、動かない拡張もあります。uBlock Origin等の有名どころが動くかは未確認です。ポップアップは新しいタブで開きます。</p>
+          <button class="pill-button" id="setting-extension-pick">フォルダを選んで追加</button>
+          <label class="check-row">
+            <input id="setting-extensions-incognito" type="checkbox">
+            <span>シークレットでも拡張を有効にする</span>
+          </label>
+          <p class="panel-note">拡張は閲覧内容を見られるため、既定ではシークレットウィンドウでは無効です。</p>
+          <label class="check-row">
+            <input id="setting-webstore-badge" type="checkbox">
+            <span>Chromeウェブストアで対応判定バッジを表示する</span>
+          </label>
+          <p class="panel-note">拡張の詳細ページに「tamagoで動きそう／一部制限あり／難しそう」の推定バッジを重ねて出し、そこから追加もできます。シークレットでは出しません。</p>
+          <ul class="item-list" id="extension-list"></ul>
+
           <h3>アップデート</h3>
           <label class="check-row">
             <input id="setting-auto-update" type="checkbox">

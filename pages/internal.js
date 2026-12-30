@@ -383,6 +383,87 @@ function renderSettings() {
   box.appendChild(el('p', 'note',
     '履歴とブックマークから候補を出します。シークレットウィンドウでは履歴候補は出しません。オフにすると候補は一切出ません。'));
 
+  box.appendChild(el('h2', '', '拡張機能'));
+  box.appendChild(el('p', 'note',
+    'Chrome拡張は、展開済みフォルダ（manifest.jsonのあるフォルダ）だけ読み込めます。'
+    + 'Chromeウェブストアから直接インストールはできません。対応APIはElectronの'
+    + 'サブセット（content script、tabs、storage、webRequestの一部等）で、'
+    + '動かない拡張もあります。uBlock Origin等の有名どころが動くかは未確認です。'
+    + 'ポップアップは新しいタブで開きます。'));
+  const pickExt = el('button', 'pill-button', 'フォルダを選んで追加');
+  pickExt.type = 'button';
+  pickExt.addEventListener('click', async () => {
+    try {
+      await window.tamagoAPI.pickExtension();
+      state = await window.tamagoAPI.getState();
+      renderSettings();
+    } catch { /* 失敗時はトースト側で知らせる */ }
+  });
+  box.appendChild(pickExt);
+  const extIncognitoRow = el('label', 'check-row');
+  const extIncognito = el('input');
+  extIncognito.type = 'checkbox';
+  extIncognito.checked = Boolean(s.extensionsInIncognito);
+  extIncognito.addEventListener('change', () => {
+    updateSettingsNow({ extensionsInIncognito: extIncognito.checked });
+  });
+  extIncognitoRow.append(extIncognito, el('span', '', 'シークレットでも拡張を有効にする'));
+  box.appendChild(extIncognitoRow);
+  box.appendChild(el('p', 'note',
+    '拡張は閲覧内容を見られるため、既定ではシークレットウィンドウでは無効です。'));
+  const badgeRow = el('label', 'check-row');
+  const badge = el('input');
+  badge.type = 'checkbox';
+  badge.checked = s.webstoreBadge !== false;
+  badge.addEventListener('change', () => {
+    updateSettingsNow({ webstoreBadge: badge.checked });
+  });
+  badgeRow.append(badge, el('span', '', 'Chromeウェブストアで対応判定バッジを表示する'));
+  box.appendChild(badgeRow);
+  box.appendChild(el('p', 'note',
+    '拡張の詳細ページに「tamagoで動きそう／一部制限あり／難しそう」の推定バッジを'
+    + '重ねて出し、そこから追加もできます。シークレットでは出しません。'));
+  const extList = el('ul', 'item-list');
+  const extEntries = Array.isArray(state.extensions) ? state.extensions : [];
+  if (extEntries.length === 0) {
+    extList.appendChild(el('li', 'empty', 'まだ何もありません'));
+  }
+  for (const ext of extEntries) {
+    const li = el('li');
+    const main = el('div', 'item-main');
+    main.append(
+      el('div', 'item-title', ext.version ? `${ext.name} ${ext.version}` : ext.name),
+      el('div', 'item-url', ext.error ? `読み込みエラー: ${ext.error}` : ext.path),
+    );
+    if (ext.popup && ext.enabled) {
+      const popupButton = el('button', 'pill-button', 'ポップアップを開く');
+      popupButton.type = 'button';
+      popupButton.addEventListener('click', () => {
+        window.tamagoAPI.openExtensionPopup(ext.path);
+      });
+      main.appendChild(popupButton);
+    }
+    const toggle = el('input');
+    toggle.type = 'checkbox';
+    toggle.checked = Boolean(ext.enabled);
+    toggle.title = ext.enabled ? '無効にする' : '有効にする';
+    toggle.setAttribute('aria-label', `${ext.name}を有効にする`);
+    toggle.addEventListener('change', () => {
+      window.tamagoAPI.setExtensionEnabled(ext.path, toggle.checked);
+    });
+    const remove = el('button', 'icon-button');
+    remove.type = 'button';
+    remove.title = '削除';
+    remove.setAttribute('aria-label', '削除');
+    remove.appendChild(trashIcon());
+    remove.addEventListener('click', () => {
+      window.tamagoAPI.removeExtension(ext.path);
+    });
+    li.append(main, toggle, remove);
+    extList.appendChild(li);
+  }
+  box.appendChild(extList);
+
   box.appendChild(el('h2', '', 'アップデート'));
   const autoRow = el('label', 'check-row');
   const auto = el('input');
@@ -768,7 +849,7 @@ function restoreInputs(captured) {
 function relevantSlice(s) {
   if (!s) return '';
   const slice = { incognito: s.incognito };
-  if (route === 'settings') slice.settings = s.settings;
+  if (route === 'settings') { slice.settings = s.settings; slice.extensions = s.extensions; }
   else if (route === 'history') slice.history = s.history;
   else if (route === 'bookmarks') slice.bookmarks = s.bookmarks;
   else if (route === 'downloads') slice.downloads = s.downloads;
