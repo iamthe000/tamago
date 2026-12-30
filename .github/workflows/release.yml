@@ -17,9 +17,6 @@ jobs:
           - os: windows-latest
             platform: win
             command: npx electron-builder --win nsis --publish never
-          - os: macos-latest
-            platform: mac
-            command: npx electron-builder --mac dmg zip --publish never
           - os: ubuntu-latest
             platform: linux
             command: npx electron-builder --linux AppImage deb --publish never
