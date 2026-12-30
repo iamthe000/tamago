@@ -2,7 +2,10 @@
   "name": "tamago",
   "version": "0.2.14",
   "description": "tamago - 縦タブのシンプルなElectronブラウザ",
-  "author": "iamthe000",
+  "author": {
+    "name": "iamthe000",
+    "email": "iamthe000@users.noreply.github.com"
+  },
   "engines": {
     "node": ">=22.12.0"
   },
