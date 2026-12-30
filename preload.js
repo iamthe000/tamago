@@ -91,6 +91,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   onState: (callback) => ipcRenderer.on('tabs:state', (_event, state) => callback(state)),
   onDataState: (callback) => ipcRenderer.on('data:state', (_event, state) => callback(state)),
   onFocusAddress: (callback) => ipcRenderer.on('ui:focus-address', () => callback()),
+  onRefocusAddress: (callback) => ipcRenderer.on('ui:refocus-address', () => callback()),
   onFocusFind: (callback) => ipcRenderer.on('ui:focus-find', () => callback()),
   onFindResult: (callback) => ipcRenderer.on('find:result', (_event, result) => callback(result)),
   onToast: (callback) => ipcRenderer.on('ui:toast', (_event, text) => callback(text)),

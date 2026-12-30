@@ -1267,6 +1267,11 @@ api.onFocusAddress(() => {
   address.focus();
   address.select();
 });
+api.onRefocusAddress(() => {
+  // 補完Viewがフォーカスを奪ったときだけ戻す。
+  // select()はしない（入力中の文字列を次の1文字で置き換えないため）。
+  address.focus();
+});
 api.onFocusFind(() => {
   findInput.focus();
   findInput.select();
