@@ -446,6 +446,46 @@ body.sidebar-collapsed .tab {
 body.sidebar-collapsed .tab-title,
 body.sidebar-collapsed .tab-close { display: none; }
 
+/* ホバー自動展開時は、明示的に展開した状態と同じDOMレイアウトに戻す。
+   格納時ルールより後ろに置くことが重要。 */
+body.sidebar-collapsed.sidebar-hovering #sidebar {
+  width: var(--sidebar-width);
+  padding: 18px 14px;
+  align-items: stretch;
+  position: relative;
+  z-index: 20;
+  animation: sidebar-pop-in 180ms cubic-bezier(.22, 1.25, .36, 1) both;
+}
+body.sidebar-collapsed.sidebar-hovering #sidebar-top { flex-direction: row; gap: 8px; }
+body.sidebar-collapsed.sidebar-hovering #sidebar-search {
+  flex: 1;
+  width: auto;
+  padding: 0 10px;
+  justify-content: flex-start;
+  cursor: text;
+}
+body.sidebar-collapsed.sidebar-hovering #sidebar-search-input { display: block; }
+body.sidebar-collapsed.sidebar-hovering #workspace-cycle { display: block; }
+body.sidebar-collapsed.sidebar-hovering #sidebar-toggle svg { transform: none; }
+body.sidebar-collapsed.sidebar-hovering .tab {
+  justify-content: flex-start;
+  padding: 0 12px;
+}
+body.sidebar-collapsed.sidebar-hovering .tab-title,
+body.sidebar-collapsed.sidebar-hovering .tab-close { display: block; }
+body.sidebar-collapsed.sidebar-hovering .tab-close {
+  display: flex;
+  visibility: hidden;
+}
+body.sidebar-collapsed.sidebar-hovering .tab:hover .tab-close,
+body.sidebar-collapsed.sidebar-hovering .tab.active .tab-close { visibility: visible; }
+@keyframes sidebar-pop-in {
+  0% { transform: translateX(-5px) scaleX(.96); opacity: .82; }
+  70% { transform: translateX(1px) scaleX(1.01); }
+  100% { transform: translateX(0) scaleX(1); opacity: 1; }
+}
+body:not(.animations) #sidebar { animation: none !important; }
+
 /* ---------- サイドパネル（ブックマーク等） ---------- */
 #side-panel {
   width: 300px;

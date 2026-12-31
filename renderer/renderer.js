@@ -44,6 +44,8 @@ let sidebarCollapsed = false;
 let incognito = false;
 let tabFilter = '';
 let lastTabState = null;
+let showTabAudioIndicator = false;
+let showTabPinIndicator = false;
 
 // シークレットウィンドウでは卵がサングラスを掛け、背景が暗くなる（CSS側）
 api.onMode((mode) => {
@@ -275,6 +277,7 @@ function renderTabs(state) {
 
     const audio = document.createElement('button');
     audio.className = 'tab-audio';
+    audio.hidden = !showTabAudioIndicator;
     audio.innerHTML = tab.muted ? MUTE_ICON : SOUND_ICON;
     audio.title = tab.muted ? 'ミュートを解除' : 'このタブをミュート';
     audio.addEventListener('click', (event) => {
@@ -284,7 +287,7 @@ function renderTabs(state) {
     const pin = document.createElement('span');
     pin.className = 'tab-pin';
     pin.innerHTML = PIN_ICON;
-    pin.hidden = !tab.pinned;
+    pin.hidden = !showTabPinIndicator || !tab.pinned;
     el.append(icon, title, audio, pin, close);
     el.dataset.tabId = String(tab.id);
     el.addEventListener('pointerdown', (event) => startTabDrag(event, tab.id, el));
@@ -406,6 +409,7 @@ zoomPill.addEventListener('click', () => api.resetZoom());
 function setSidebarCollapsed(collapsed) {
   sidebarCollapsed = collapsed;
   document.body.classList.toggle('sidebar-collapsed', collapsed);
+  if (!collapsed) document.body.classList.remove('sidebar-hovering');
   sidebarToggle.title = collapsed ? '縦タブを展開' : '縦タブを格納';
   api.setSidebarCollapsed(collapsed);
 }
@@ -414,10 +418,16 @@ sidebarToggle.addEventListener('click', () => setSidebarCollapsed(!sidebarCollap
 // 格納中はタブバーへ入った間だけ一時展開する。明示的な格納状態は維持する。
 const sidebar = document.getElementById('sidebar');
 sidebar.addEventListener('pointerenter', () => {
-  if (sidebarCollapsed) api.setSidebarHover(true);
+  if (sidebarCollapsed) {
+    document.body.classList.add('sidebar-hovering');
+    api.setSidebarHover(true);
+  }
 });
 sidebar.addEventListener('pointerleave', () => {
-  if (sidebarCollapsed) api.setSidebarHover(false);
+  if (sidebarCollapsed) {
+    document.body.classList.remove('sidebar-hovering');
+    api.setSidebarHover(false);
+  }
 });
 
 // 格納中は検索ピルを押すと展開してフォーカス
@@ -1003,6 +1013,8 @@ const settingEls = {
   autoUpdateCheck: document.getElementById('setting-auto-update'),
   addressSuggest: document.getElementById('setting-address-suggest'),
   animations: document.getElementById('setting-animations'),
+  tabAudioIndicator: document.getElementById('setting-tab-audio-indicator'),
+  tabPinIndicator: document.getElementById('setting-tab-pin-indicator'),
   extensionsInIncognito: document.getElementById('setting-extensions-incognito'),
   webstoreBadge: document.getElementById('setting-webstore-badge'),
   translateLang: document.getElementById('setting-translate-lang'),
@@ -1048,6 +1060,15 @@ function renderSettings() {
     settingEls.animations.checked = settings.animations !== false;
   }
   document.body.classList.toggle('animations', settings.animations !== false);
+  showTabAudioIndicator = Boolean(settings.showTabAudioIndicator);
+  showTabPinIndicator = Boolean(settings.showTabPinIndicator);
+  if (settingEls.tabAudioIndicator && document.activeElement !== settingEls.tabAudioIndicator) {
+    settingEls.tabAudioIndicator.checked = showTabAudioIndicator;
+  }
+  if (settingEls.tabPinIndicator && document.activeElement !== settingEls.tabPinIndicator) {
+    settingEls.tabPinIndicator.checked = showTabPinIndicator;
+  }
+  if (lastTabState) renderTabs(lastTabState);
   if (settingEls.extensionsInIncognito
     && document.activeElement !== settingEls.extensionsInIncognito) {
     settingEls.extensionsInIncognito.checked = Boolean(settings.extensionsInIncognito);
@@ -1151,6 +1172,16 @@ settingEls.autoUpdateCheck.addEventListener('change', () => {
 settingEls.animations.addEventListener('change', () => {
   document.body.classList.toggle('animations', settingEls.animations.checked);
   api.updateSettings({ animations: settingEls.animations.checked });
+});
+settingEls.tabAudioIndicator.addEventListener('change', () => {
+  showTabAudioIndicator = settingEls.tabAudioIndicator.checked;
+  api.updateSettings({ showTabAudioIndicator: showTabAudioIndicator });
+  if (lastTabState) renderTabs(lastTabState);
+});
+settingEls.tabPinIndicator.addEventListener('change', () => {
+  showTabPinIndicator = settingEls.tabPinIndicator.checked;
+  api.updateSettings({ showTabPinIndicator: showTabPinIndicator });
+  if (lastTabState) renderTabs(lastTabState);
 });
 document.getElementById('setting-extension-pick').addEventListener('click', () => {
   api.pickExtension();

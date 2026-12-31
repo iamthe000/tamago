@@ -137,6 +137,9 @@ const DEFAULT_SETTINGS = {
   addressSuggest: true,
   // UIの小さなアニメーション。既定オン、設定でオフにできる
   animations: true,
+  // タブ右側の状態アイコン。既定は右クリック操作を優先して非表示
+  showTabAudioIndicator: false,
+  showTabPinIndicator: false,
   // Chrome拡張をシークレットウィンドウでも有効にするか。既定オフ
   // （拡張は閲覧内容を見られるため、シークレットでは止めるのが無難）
   extensionsInIncognito: false,
@@ -197,6 +200,8 @@ function sanitizeSettings(raw) {
   out.autoUpdateCheck = src.autoUpdateCheck !== false;
   out.addressSuggest = src.addressSuggest !== false;
   out.animations = src.animations !== false;
+  out.showTabAudioIndicator = Boolean(src.showTabAudioIndicator);
+  out.showTabPinIndicator = Boolean(src.showTabPinIndicator);
   out.extensionsInIncognito = Boolean(src.extensionsInIncognito);
   out.webstoreBadge = src.webstoreBadge !== false;
   out.crashReports = Boolean(src.crashReports);
