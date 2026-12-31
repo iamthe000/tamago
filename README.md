@@ -1,5 +1,9 @@
 # tamago
 
+## 0.2.31
+
+- ウェブストア判定バッジの判定基準を更新。electron-chrome-extensions統合とElectron 45で使えるようになったAPI（alarms、scripting、cookies、notifications、contextMenus、webRequestのブロック、MV3のservice worker等）は理由から外し、declarativeNetRequestやoffscreen等の本当に未対応のものだけを理由にした。任意権限の未対応APIは「難しそう」にしない
+
 ## 0.2.30
 
 - 設定「起動時にタブを折りたたむ」（既定オフ）を追加。オンなら新規ウィンドウから縦タブがアイコン列で始まる（手動開閉は設定を変えない）

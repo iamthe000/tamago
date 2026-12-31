@@ -6,7 +6,15 @@
 
 const zlib = require('zlib');
 
-// Electronが対応していない／弱いAPIの権限。理由つき。
+// 対応状況の前提（0.2.31時点）:
+// - Electron 45標準: scripting / storage（local・sync・managed）/
+//   webRequest（ブロック含む）/ devtools / management / system.storage /
+//   alarms 等が使える
+// - electron-chrome-extensions 4.10.0 の補完: tabs / windows /
+//   contextMenus / action・browserAction / cookies / notifications /
+//   webNavigation / runtime / storage 等。MV3のservice workerと
+//   MV2の常駐backgroundもこの範囲で動く
+// そのため上記に当たる権限は理由に挙げない。以下は未対応・弱いものだけ。
 // 難しそう: 中核機能がまず動かないもの
 const HARD_PERMISSIONS = {
   declarativeNetRequest: 'declarativeNetRequest（通信の遮断・書き換え）に未対応',
@@ -16,7 +24,6 @@ const HARD_PERMISSIONS = {
   debugger: 'debugger APIに未対応',
   proxy: 'proxy APIに未対応',
   vpnProvider: 'VPN系APIに未対応',
-  management: 'management APIに未対応',
   enterprise_deviceAttributes: '企業向けAPIに未対応',
   enterprise_platformKeys: '企業向けAPIに未対応',
   enterprise_networkingAttributes: '企業向けAPIに未対応',
@@ -27,87 +34,87 @@ const HARD_PERMISSIONS = {
   offscreen: 'offscreen文書に未対応',
   sidePanel: 'sidePanelに未対応',
   identity: 'identity（Googleログイン連携）に未対応',
+  userScripts: 'userScripts APIに未対応',
 };
 // 一部制限あり: 本体は動いても一部機能が欠けるもの
 const LIMITED_PERMISSIONS = {
-  webRequestBlocking: 'webRequestのブロックは効きにくい（広告ブロック系は制限あり）',
-  cookies: 'cookies APIは未対応の可能性',
+  management: 'management APIは対応が限定的',
   history: 'history APIに未対応',
   bookmarks: 'bookmarks APIに未対応',
   downloads: 'downloads APIに未対応',
   browsingData: 'browsingData APIに未対応',
   privacy: 'privacy APIに未対応',
-  notifications: 'notifications APIは未対応の可能性',
   tabGroups: 'tabGroups APIに未対応',
   sessions: 'sessions APIに未対応',
   topSites: 'topSites APIに未対応',
   search: 'search APIに未対応',
   readingList: 'readingList APIに未対応',
-  scripting: 'scripting APIは対応が限定的',
-  contextMenus: 'contextMenusは対応が限定的',
-  alarms: 'alarmsは対応が限定的',
   clipboardRead: 'クリップボード読み取りは制限あり',
   geolocation: '位置情報は許可ダイアログを出さないため使えない',
   contentSettings: 'contentSettings APIに未対応',
   fontSettings: 'fontSettings APIに未対応',
   system_cpu: 'system系APIに未対応',
   system_memory: 'system系APIに未対応',
-  system_storage: 'system系APIに未対応',
   system_display: 'system系APIに未対応',
 };
 
+// 必須権限（permissions / host_permissions）と任意権限
+// （optional_permissions / optional_host_permissions）を分ける。
+// 任意権限は無くても本体が動く前提なので、未対応でも「難しそう」
+// にはせず、一部制限として数える。
 function permissionNames(manifest) {
-  const names = [];
-  for (const key of ['permissions', 'optional_permissions', 'host_permissions']) {
+  const required = [];
+  const optional = [];
+  const collect = (key, into) => {
     const list = manifest && Array.isArray(manifest[key]) ? manifest[key] : [];
     for (const item of list) {
-      if (typeof item === 'string') names.push(item);
+      if (typeof item === 'string') into.push(item);
     }
-  }
-  return names;
+  };
+  collect('permissions', required);
+  collect('host_permissions', required);
+  collect('optional_permissions', optional);
+  collect('optional_host_permissions', optional);
+  return { required, optional };
 }
 
 // manifestから判定する。戻り値: { level, label, reasons }
 // level: 'likely' | 'limited' | 'hard'
 function assessManifest(manifest) {
   if (!manifest || typeof manifest !== 'object') return null;
-  const reasons = [];
-  let hard = false;
-  let limited = false;
-  for (const name of permissionNames(manifest)) {
+  const hardReasons = [];
+  const limitedReasons = [];
+  const { required, optional } = permissionNames(manifest);
+  for (const name of required) {
     if (Object.hasOwn(HARD_PERMISSIONS, name)) {
-      hard = true;
-      reasons.push(HARD_PERMISSIONS[name]);
+      hardReasons.push(HARD_PERMISSIONS[name]);
     } else if (Object.hasOwn(LIMITED_PERMISSIONS, name)) {
-      limited = true;
-      reasons.push(LIMITED_PERMISSIONS[name]);
+      limitedReasons.push(LIMITED_PERMISSIONS[name]);
     }
   }
-  const background = manifest.background && typeof manifest.background === 'object'
-    ? manifest.background
-    : {};
-  if (background.service_worker) {
-    reasons.push('MV3のservice worker形式（Electronの対応API範囲内でのみ動作）');
+  for (const name of optional) {
+    if (Object.hasOwn(HARD_PERMISSIONS, name)) {
+      limitedReasons.push(`${HARD_PERMISSIONS[name]}（任意権限のため本体は動く見込み）`);
+    } else if (Object.hasOwn(LIMITED_PERMISSIONS, name)) {
+      limitedReasons.push(LIMITED_PERMISSIONS[name]);
+    }
   }
-  if (manifest.manifest_version === 2 && background.persistent) {
-    limited = true;
-    reasons.push('常駐backgroundページ形式（MV2）は対応が限定的');
-  }
+  // MV3のservice worker／MV2の常駐backgroundは対応済みなので理由にしない。
   if (manifest.chrome_url_overrides) {
-    limited = true;
-    reasons.push('新しいタブ等の上書き（chrome_url_overrides）には未対応');
+    limitedReasons.push('新しいタブ等の上書き（chrome_url_overrides）には未対応');
   }
-  if (manifest.devtools_page) {
-    limited = true;
-    reasons.push('DevToolsパネル追加には未対応');
+  if (manifest.commands && typeof manifest.commands === 'object'
+    && Object.keys(manifest.commands).length > 0) {
+    limitedReasons.push('キーボードショートカット（commands）には未対応');
   }
-  if (manifest.sandbox) {
-    limited = true;
-    reasons.push('sandboxページは対応が限定的');
+  // 難しそうの理由を先に並べる（表示は最大5件）
+  const uniqueReasons = [...new Set([...hardReasons, ...limitedReasons])].slice(0, 5);
+  if (hardReasons.length > 0) {
+    return { level: 'hard', label: 'tamagoでは難しそう', reasons: uniqueReasons };
   }
-  const uniqueReasons = [...new Set(reasons)].slice(0, 5);
-  if (hard) return { level: 'hard', label: 'tamagoでは難しそう', reasons: uniqueReasons };
-  if (limited) return { level: 'limited', label: 'tamagoでは一部制限あり', reasons: uniqueReasons };
+  if (limitedReasons.length > 0) {
+    return { level: 'limited', label: 'tamagoでは一部制限あり', reasons: uniqueReasons };
+  }
   return { level: 'likely', label: 'tamagoで動きそう', reasons: uniqueReasons };
 }
 
