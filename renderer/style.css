@@ -1552,3 +1552,27 @@ body.translate-popup-overlay { background: transparent; display: block; margin: 
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* ---------- サイドバー一時展開オーバーレイ ----------
+   「起動時にタブを折りたたむ」オン＋折りたたみ中のホバー展開だけ、
+   メインコンテンツに被さって飛び出てくる。View自体はサイドバー本体より
+   影の分だけ広く、背景は透明。 */
+body.sidebar-overlay {
+  background: transparent;
+}
+body.sidebar-overlay #titlebar,
+body.sidebar-overlay #side-panel,
+body.sidebar-overlay #panel {
+  display: none;
+}
+body.sidebar-overlay #app {
+  padding: 0 28px 0 0;
+  gap: 0;
+}
+body.sidebar-overlay #sidebar {
+  height: 100%;
+  box-shadow: 12px 0 32px rgba(60, 48, 10, 0.28), 2px 0 8px rgba(60, 48, 10, 0.18);
+}
+body.sidebar-overlay.animations #sidebar {
+  animation: sidebar-pop-in 180ms cubic-bezier(.22, 1.25, .36, 1) both;
+}

@@ -1,5 +1,10 @@
 const api = window.browserAPI;
 
+// サイドバー一時展開のオーバーレイViewとして読み込まれた場合。
+// 同じUIをサイドバーだけ表示して使う（style.css の body.sidebar-overlay）。
+const isSidebarOverlay = new URLSearchParams(location.search).has('sidebarOverlay');
+if (isSidebarOverlay) document.body.classList.add('sidebar-overlay');
+
 const tabList = document.getElementById('tab-list');
 const address = document.getElementById('address');
 const backButton = document.getElementById('back');
@@ -41,6 +46,7 @@ let addressDirty = false;
 let dataState = { settings: {}, bookmarks: [], history: [], downloads: [], extensions: [], incognito: false };
 let openPanelName = null;
 let sidebarCollapsed = false;
+let startSidebarCollapsedSetting = false;
 let incognito = false;
 let tabFilter = '';
 let lastTabState = null;
@@ -50,8 +56,10 @@ let showTabPinIndicator = false;
 // シークレットウィンドウでは卵がサングラスを掛け、背景が暗くなる（CSS側）
 api.onMode((mode) => {
   incognito = Boolean(mode && mode.incognito);
-  // 起動時折りたたみ設定（main側の初期状態に合わせる）
-  if (mode && mode.sidebarCollapsed) setSidebarCollapsed(true);
+  startSidebarCollapsedSetting = Boolean(mode && mode.startSidebarCollapsed);
+  // 起動時折りたたみ設定（main側の初期状態に合わせる）。
+  // オーバーレイ側は常に展開表示なので格納状態にはしない
+  if (!isSidebarOverlay && mode && mode.sidebarCollapsed) setSidebarCollapsed(true);
   document.body.classList.toggle('incognito', incognito);
   document.title = incognito ? 'tamago シークレット' : 'tamago';
 });
@@ -296,6 +304,8 @@ function renderTabs(state) {
     el.addEventListener('click', () => {
       if (Date.now() < suppressTabClickUntil) return; // ドラッグ直後のクリックは無視
       api.activateTab(tab.id);
+      // オーバーレイでタブを選んだら折りたたみに戻る
+      if (isSidebarOverlay) api.setSidebarHover(false);
     });
     el.addEventListener('contextmenu', (event) => {
       event.preventDefault();
@@ -375,7 +385,11 @@ function openTabMenu(tabId, x, y) {
   api.openTabMenu(tabId, x, y);
 }
 
-api.onTabMenuClosed(clearTabMenuTarget);
+api.onTabMenuClosed(() => {
+  clearTabMenuTarget();
+  // メニュー表示中にポインターが離れていたらオーバーレイも閉じる
+  if (isSidebarOverlay && !sidebar.matches(':hover')) api.setSidebarHover(false);
+});
 
 // ---------- 短い通知とズーム表示 ----------
 const uiToast = document.getElementById('ui-toast');
@@ -420,21 +434,47 @@ function setSidebarCollapsed(collapsed) {
   api.setSidebarHover(false);
   api.setSidebarCollapsed(collapsed);
 }
-sidebarToggle.addEventListener('click', () => setSidebarCollapsed(!sidebarCollapsed));
+sidebarToggle.addEventListener('click', () => {
+  // オーバーレイの展開ボタンは明示展開。通常レイアウトに組み込む
+  if (isSidebarOverlay) {
+    api.setSidebarCollapsed(false);
+    return;
+  }
+  setSidebarCollapsed(!sidebarCollapsed);
+});
+if (isSidebarOverlay) sidebarToggle.title = '縦タブを展開';
+// オーバーレイから明示展開されたらメインUI側も格納を解除する
+api.onSidebarSetCollapsed((collapsed) => {
+  if (!isSidebarOverlay) setSidebarCollapsed(collapsed);
+});
 
 // 格納中はタブバーへ入った間だけ一時展開する。明示的な格納状態は維持する。
+// 「起動時にタブを折りたたむ」オンのときだけ、メインコンテンツに被さる
+// オーバーレイで出し、コンテンツを押し込まない。オフ時は従来通り。
 const sidebar = document.getElementById('sidebar');
 sidebar.addEventListener('pointerenter', () => {
-  if (sidebarCollapsed) {
+  if (isSidebarOverlay || !sidebarCollapsed) return;
+  if (!startSidebarCollapsedSetting) {
     document.body.classList.add('sidebar-hovering');
-    api.setSidebarHover(true);
   }
+  api.setSidebarHover(true);
 });
 sidebar.addEventListener('pointerleave', () => {
-  if (sidebarCollapsed) {
-    document.body.classList.remove('sidebar-hovering');
+  if (isSidebarOverlay) {
+    // 検索入力中・タブメニュー表示中はポインターが離れても閉じない
+    if (sidebar.contains(document.activeElement)) return;
+    if (tabMenuTargetId !== null) return;
     api.setSidebarHover(false);
+    return;
   }
+  if (!sidebarCollapsed) return;
+  // オーバーレイ表示中はオーバーレイ側のpointerleaveで閉じる
+  if (startSidebarCollapsedSetting) return;
+  document.body.classList.remove('sidebar-hovering');
+  api.setSidebarHover(false);
+});
+sidebarSearchInput.addEventListener('blur', () => {
+  if (isSidebarOverlay && !sidebar.matches(':hover')) api.setSidebarHover(false);
 });
 
 // 格納中は検索ピルを押すと展開してフォーカス
@@ -483,6 +523,10 @@ api.onTogglePanel((name) => togglePanel(name));
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
+  if (isSidebarOverlay) {
+    api.setSidebarHover(false);
+    return;
+  }
   if (tabMenuTargetId !== null) {
     api.closeTabMenu();
     clearTabMenuTarget();
@@ -1074,6 +1118,14 @@ function renderSettings() {
     && document.activeElement !== settingEls.startSidebarCollapsed) {
     settingEls.startSidebarCollapsed.checked = Boolean(settings.startSidebarCollapsed);
   }
+  if (!isSidebarOverlay) {
+    const nextStartCollapsed = Boolean(settings.startSidebarCollapsed);
+    // オン→オフに切り替えたら表示中のオーバーレイを閉じる
+    if (startSidebarCollapsedSetting && !nextStartCollapsed && sidebarCollapsed) {
+      api.setSidebarHover(false);
+    }
+    startSidebarCollapsedSetting = nextStartCollapsed;
+  }
   showTabAudioIndicator = Boolean(settings.showTabAudioIndicator);
   showTabPinIndicator = Boolean(settings.showTabPinIndicator);
   if (settingEls.tabAudioIndicator && document.activeElement !== settingEls.tabAudioIndicator) {
@@ -1441,9 +1493,15 @@ api.onFindResult(({ active, total }) => {
   findCount.textContent = total > 0 ? `${active}/${total}` : (findInput.value ? '0件' : '');
 });
 
-document.getElementById('new-tab').addEventListener('click', () => api.createTab());
+document.getElementById('new-tab').addEventListener('click', () => {
+  api.createTab();
+  if (isSidebarOverlay) api.setSidebarHover(false);
+});
 document.getElementById('workspace-cycle').addEventListener('click', () => api.cycleWorkspace(1));
-document.getElementById('new-incognito').addEventListener('click', () => api.newIncognitoWindow());
+document.getElementById('new-incognito').addEventListener('click', () => {
+  api.newIncognitoWindow();
+  if (isSidebarOverlay) api.setSidebarHover(false);
+});
 document.getElementById('home').addEventListener('click', () => api.home());
 document.getElementById('icon-pip').addEventListener('click', () => api.togglePip());
 document.getElementById('icon-translate').addEventListener('click', () => api.toggleTranslate());
@@ -1621,6 +1679,7 @@ document.getElementById('sidebar-search').addEventListener('submit', (event) => 
   api.createTabWith(text);
   sidebarSearchInput.value = '';
   sidebarSearchInput.blur();
+  if (isSidebarOverlay) api.setSidebarHover(false);
 });
 sidebarSearchInput.addEventListener('input', () => {
   tabFilter = sidebarSearchInput.value.trim();
@@ -1652,4 +1711,5 @@ findInput.addEventListener('keydown', (event) => {
   }
 });
 
-api.ready();
+if (isSidebarOverlay) api.sidebarOverlayReady();
+else api.ready();

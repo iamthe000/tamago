@@ -20,6 +20,11 @@ const { webstoreDetailId } = require('./webstore');
 const { parseBookmarksHtml, parsePasswordsCsv } = require('./import-data');
 const { READER_EXTRACT_SOURCE, readerIsDark } = require('./reader');
 const {
+  sidebarOverlayEligible,
+  sidebarLayoutWidth,
+  sidebarOverlayBounds,
+} = require('./sidebar-overlay');
+const {
   boundsEqual,
   maximizedBoundsFor: maximizedBoundsForDisplays,
   restoreBoundsWithinWorkAreas,
@@ -542,6 +547,9 @@ host.passwordMenuItems = (ctx, tab) => passwordMenuItems(ctx, tab);
 function ctxFromSender(sender) {
   for (const ctx of windows) {
     if (ctx.win && !ctx.win.isDestroyed() && ctx.win.webContents === sender) return ctx;
+    // サイドバーオーバーレイは同じウィンドウのUIとして扱う
+    if (ctx.sidebarOverlayView && !ctx.sidebarOverlayView.webContents.isDestroyed()
+      && ctx.sidebarOverlayView.webContents === sender) return ctx;
   }
   return null;
 }
@@ -820,7 +828,7 @@ function sendState(ctx) {
   }));
   const active = ctx.tabs.get(ctx.activeTabId);
   const wc = active && active.view ? active.view.webContents : null;
-  ctx.win.webContents.send('tabs:state', {
+  const statePayload = {
     tabs: list,
     activeId: ctx.activeTabId,
     activeWorkspace: ctx.workspace || 0,
@@ -838,7 +846,11 @@ function sendState(ctx) {
     canReader: Boolean(active && (/^(https?|file):/i.test(active.url || '')
       || tamagoHost(active.url) === 'reader')),
     readerActive: Boolean(active && tamagoHost(active.url) === 'reader'),
-  });
+  };
+  ctx.win.webContents.send('tabs:state', statePayload);
+  if (ctx.sidebarOverlayView && !ctx.sidebarOverlayView.webContents.isDestroyed()) {
+    ctx.sidebarOverlayView.webContents.send('tabs:state', statePayload);
+  }
 }
 
 function applyTabAudio(tab) {
@@ -933,6 +945,9 @@ function dataStateFor(ctx, host = null, tab = null) {
 function sendDataStateTo(ctx) {
   if (!ctx.win || ctx.win.isDestroyed()) return;
   ctx.win.webContents.send('data:state', dataStateFor(ctx));
+  if (ctx.sidebarOverlayView && !ctx.sidebarOverlayView.webContents.isDestroyed()) {
+    ctx.sidebarOverlayView.webContents.send('data:state', dataStateFor(ctx));
+  }
   // 開いている内部ページ（tamago://…）には、そのページに必要な分だけ流す
   for (const tab of ctx.tabs.values()) {
     if (tab.view && isTamagoUrl(tab.url)) {
@@ -1001,7 +1016,13 @@ function writeSession(ctx) {
 function contentRect(ctx) {
   const [width, height] = ctx.win.getContentSize();
   let x = OUTER_MARGIN
-    + (ctx.sidebarCollapsed && !ctx.sidebarHover ? SIDEBAR_COLLAPSED_WIDTH : settings.sidebarWidth)
+    + sidebarLayoutWidth({
+      sidebarCollapsed: ctx.sidebarCollapsed,
+      sidebarHover: ctx.sidebarHover,
+      startSidebarCollapsed: settings.startSidebarCollapsed,
+      collapsedWidth: SIDEBAR_COLLAPSED_WIDTH,
+      sidebarWidth: settings.sidebarWidth,
+    })
     + PANEL_GAP;
   if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
   x += PANEL_BORDER_INSET;
@@ -1094,6 +1115,7 @@ function layout(ctx) {
   positionWebstoreBadge(ctx);
   positionExtensionPopup(ctx);
   positionTranslatePopup(ctx);
+  positionSidebarOverlay(ctx);
 }
 
 function stopFind(ctx, tab) {
@@ -1571,6 +1593,7 @@ function attachActiveView(ctx) {
   // メニュー／ポップアップの表示中ならオーバーレイを
   // 最前面に戻す（補完候補は常駐させているためここでは付け直さない）
   const overlays = [
+    [ctx.sidebarOverlayView, Boolean(ctx.sidebarOverlayOpen)],
     [ctx.webstoreBadgeView, Boolean(ctx.webstoreBadgeId)],
     [ctx.extPopupCatcherView, Boolean(ctx.extPopupPath)],
     [ctx.extPopupView, Boolean(ctx.extPopupPath)],
@@ -2376,6 +2399,8 @@ function enterHtmlFullscreen(ctx, tab) {
   if (ctx.htmlFullscreenTabId !== null) return;
 
   ctx.htmlFullscreenTabId = tab.id;
+  ctx.sidebarHover = false;
+  hideSidebarOverlay(ctx);
   closeTabMenu(ctx);
   hideAddressSuggest(ctx, true);
   closeExtensionPopup(ctx);
@@ -2681,6 +2706,9 @@ function createWindowInner({ incognito = false, restore = false, initialUrls = [
     sidePanelOpen: false,
     sidebarCollapsed: Boolean(settings.startSidebarCollapsed),
     sidebarHover: false,
+    sidebarOverlayView: null, // 一時展開サイドバーのオーバーレイ
+    sidebarOverlayOpen: false,
+    sidebarOverlayReady: null,
     tabMenuView: null, // タブ右クリックメニューの透明オーバーレイ
     tabMenuTargetId: null,
     addressSuggestView: null, // アドレスバー補完の透明オーバーレイ
@@ -3193,6 +3221,118 @@ function hideAddressSuggest(ctx, notifyUi = false) {
   }
 }
 
+// 「起動時にタブを折りたたむ」がオンで折りたたみ状態のとき、ホバー等で
+// 一時的に展開する分だけ、メインコンテンツに被さるオーバーレイViewで出す
+// （ChromeのVertical Tabsのホバー展開のような感じ）。コンテンツViewは
+// rendererより前面にあるため、DOMだけでは被せられない。オーバーレイ側は
+// renderer/index.html をサイドバー専用モードで読み、タブ一覧・検索・
+// 格納ボタン等をそのまま使う。明示的に展開した場合は通常レイアウトに戻る。
+function ensureSidebarOverlayView(ctx) {
+  if (ctx.sidebarOverlayView && !ctx.sidebarOverlayView.webContents.isDestroyed()) {
+    return ctx.sidebarOverlayView;
+  }
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      ...(ctx.partition ? { partition: ctx.partition } : {}),
+    },
+  });
+  view.setBackgroundColor('#00000000');
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (event, targetUrl) => {
+    if (!targetUrl.startsWith('file://')) event.preventDefault();
+  });
+  ctx.sidebarOverlayView = view;
+  ctx.sidebarOverlayReady = wc.loadFile(
+    path.join(__dirname, 'renderer', 'index.html'),
+    { query: { sidebarOverlay: '1' } },
+  ).catch((error) => {
+    diag('sidebar-overlay-load-failed', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+  });
+  return view;
+}
+
+// 補完候補オーバーレイと同じく、非表示・サイズ0で事前常駐させておき、
+// 表示時は setVisible/setBounds だけ切り替えてフォーカスを奪わない。
+function prepareSidebarOverlay(ctx) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  if (!settings.startSidebarCollapsed) return;
+  const view = ensureSidebarOverlayView(ctx);
+  if (ctx.sidebarOverlayOpen) return;
+  if (typeof view.setVisible === 'function') view.setVisible(false);
+  view.setBounds({ x: OUTER_MARGIN, y: TITLEBAR_HEIGHT, width: 0, height: 0 });
+  if (!ctx.win.contentView.children.includes(view)) {
+    ctx.win.contentView.addChildView(view);
+    if (ctx.win.isFocused()) ctx.win.webContents.focus();
+  }
+}
+
+function positionSidebarOverlay(ctx) {
+  if (!ctx || !ctx.sidebarOverlayOpen || !ctx.win || ctx.win.isDestroyed()
+    || !ctx.sidebarOverlayView
+    || ctx.sidebarOverlayView.webContents.isDestroyed()) return;
+  const [width, height] = ctx.win.getContentSize();
+  ctx.sidebarOverlayView.setBounds(sidebarOverlayBounds({
+    windowWidth: width,
+    windowHeight: height,
+    sidebarWidth: settings.sidebarWidth,
+    outerMargin: OUTER_MARGIN,
+    titlebarHeight: TITLEBAR_HEIGHT,
+  }));
+}
+
+function sendSidebarOverlayInit(ctx) {
+  const view = ctx.sidebarOverlayView;
+  if (!view || view.webContents.isDestroyed()) return;
+  view.webContents.send('window:mode', {
+    incognito: ctx.incognito,
+    sidebarCollapsed: ctx.sidebarCollapsed,
+    startSidebarCollapsed: Boolean(settings.startSidebarCollapsed),
+  });
+  sendState(ctx);
+  sendDataStateTo(ctx);
+}
+
+function showSidebarOverlay(ctx) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  if (!sidebarOverlayEligible({
+    startSidebarCollapsed: settings.startSidebarCollapsed,
+    sidebarCollapsed: ctx.sidebarCollapsed,
+    sidebarHover: ctx.sidebarHover,
+  })) return;
+  if (ctx.htmlFullscreenTabId !== null || ctx.nativeFullscreen) return;
+  const view = ensureSidebarOverlayView(ctx);
+  ctx.sidebarOverlayOpen = true;
+  const children = ctx.win.contentView.children;
+  if (!children.includes(view)) {
+    ctx.win.contentView.addChildView(view);
+  } else if (children[children.length - 1] !== view) {
+    // コンテンツより前面へ（タブメニュー等が開いていればその下に収まるよう
+    // attachActiveView 側の並び直しに任せる）
+    ctx.win.contentView.removeChildView(view);
+    ctx.win.contentView.addChildView(view);
+  }
+  positionSidebarOverlay(ctx);
+  if (typeof view.setVisible === 'function') view.setVisible(true);
+  sendSidebarOverlayInit(ctx);
+}
+
+function hideSidebarOverlay(ctx) {
+  if (!ctx) return;
+  ctx.sidebarOverlayOpen = false;
+  const view = ctx.sidebarOverlayView;
+  if (view && !view.webContents.isDestroyed()) {
+    if (typeof view.setVisible === 'function') view.setVisible(false);
+    view.setBounds({ x: OUTER_MARGIN, y: TITLEBAR_HEIGHT, width: 0, height: 0 });
+  }
+}
+
 async function tabContextAction(ctx, id, action) {
   const tab = ctx.tabs.get(id);
   if (!tab) return;
@@ -3280,17 +3420,20 @@ ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   ctx.sidePanelOpen = false;
   ctx.sidebarCollapsed = Boolean(settings.startSidebarCollapsed);
   ctx.sidebarHover = false;
+  hideSidebarOverlay(ctx);
   closeTabMenu(ctx);
   hideAddressSuggest(ctx);
   ctx.win.webContents.send('window:mode', {
     incognito: ctx.incognito,
     sidebarCollapsed: ctx.sidebarCollapsed,
+    startSidebarCollapsed: Boolean(settings.startSidebarCollapsed),
   });
   // タブはUIの読み込み完了前に作られるため、UI側が後から前面に来て
   // コンテンツを覆う競合があり得る。準備完了時点で付け直して最前面にする。
   attachActiveView(ctx);
   layout(ctx);
   prepareAddressSuggestView(ctx);
+  prepareSidebarOverlay(ctx);
   sendState(ctx);
   sendDataStateTo(ctx);
   sendMaximized(ctx);
@@ -3308,11 +3451,24 @@ ipcMain.on('ui:panel', (event, open) => withCtx(event, (ctx) => {
 ipcMain.on('ui:sidebar-collapsed', (event, collapsed) => withCtx(event, (ctx) => {
   ctx.sidebarCollapsed = Boolean(collapsed);
   ctx.sidebarHover = false;
+  hideSidebarOverlay(ctx);
+  // オーバーレイの展開ボタンから明示展開されたら、メインUI側の
+  // 格納状態も解除して通常レイアウトに組み込む
+  if (!ctx.sidebarCollapsed && ctx.sidebarOverlayView
+    && event.sender === ctx.sidebarOverlayView.webContents
+    && ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('sidebar:set-collapsed', false);
+  }
   layout(ctx);
 }));
 ipcMain.on('ui:sidebar-hover', (event, hover) => withCtx(event, (ctx) => {
   ctx.sidebarHover = Boolean(hover);
+  if (ctx.sidebarHover) showSidebarOverlay(ctx);
+  else hideSidebarOverlay(ctx);
   layout(ctx);
+}));
+ipcMain.on('ui:sidebar-overlay-ready', (event) => withCtx(event, (ctx) => {
+  sendSidebarOverlayInit(ctx);
 }));
 ipcMain.on('workspace:cycle', (event, delta) => withCtx(event, (ctx) => switchWorkspace(ctx, delta)));
 
@@ -3388,7 +3544,14 @@ ipcMain.on('nav:toggle-pip', (event) => withCtx(event, (ctx) => {
   togglePictureInPicture(ctx);
 }));
 ipcMain.on('ui:tab-menu-open', (event, tabId, x, y) => withCtx(event, (ctx) => {
-  openTabMenu(ctx, tabId, x, y);
+  const fromOverlay = ctx.sidebarOverlayView
+    && event.sender === ctx.sidebarOverlayView.webContents;
+  openTabMenu(
+    ctx,
+    tabId,
+    (Number(x) || 0) + (fromOverlay ? OUTER_MARGIN : 0),
+    (Number(y) || 0) + (fromOverlay ? TITLEBAR_HEIGHT : 0),
+  );
 }));
 // オーバーレイ側からの操作は、送信元がそのウィンドウのメニューView
 // であることを確認してから受ける
@@ -3596,6 +3759,12 @@ function applySettings({ zoomChanged = false, addressSuggestChanged = false } = 
     }
     if (addressSuggestChanged && settings.addressSuggest !== false) {
       prepareAddressSuggestView(ctx);
+    }
+    if (settings.startSidebarCollapsed) {
+      prepareSidebarOverlay(ctx);
+    } else if (ctx.sidebarOverlayOpen) {
+      ctx.sidebarHover = false;
+      hideSidebarOverlay(ctx);
     }
     refitPseudoMaximize(ctx);
     updateWebstoreBadge(ctx);

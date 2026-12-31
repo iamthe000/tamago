@@ -6,6 +6,10 @@ contextBridge.exposeInMainWorld('browserAPI', {
   setPanelOpen: (open) => ipcRenderer.send('ui:panel', open),
   setSidebarCollapsed: (collapsed) => ipcRenderer.send('ui:sidebar-collapsed', collapsed),
   setSidebarHover: (hover) => ipcRenderer.send('ui:sidebar-hover', Boolean(hover)),
+  sidebarOverlayReady: () => ipcRenderer.send('ui:sidebar-overlay-ready'),
+  onSidebarSetCollapsed: (callback) => ipcRenderer.on(
+    'sidebar:set-collapsed', (_event, value) => callback(Boolean(value)),
+  ),
   cycleWorkspace: (delta) => ipcRenderer.send('workspace:cycle', Number(delta) || 1),
 
   // ウィンドウ操作（自前タイトルバー）
