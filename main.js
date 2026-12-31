@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, screen, dialog, protocol, clipboard } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, screen, dialog, protocol, clipboard, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -17,6 +17,8 @@ const { sanitizeTranslateLang } = require('./translate');
 const { createCrashReporter } = require('./crash-reporter');
 const { normalizeVolume } = require('./audio-volume');
 const { webstoreDetailId } = require('./webstore');
+const { parseBookmarksHtml, parsePasswordsCsv } = require('./import-data');
+const { READER_EXTRACT_SOURCE, readerIsDark } = require('./reader');
 const {
   boundsEqual,
   maximizedBoundsFor: maximizedBoundsForDisplays,
@@ -62,6 +64,7 @@ const INTERNAL_PAGES = {
   error: 'internal.html',
   newtab: 'start.html',
   typing: 'typing.html',
+  reader: 'reader.html',
 };
 const INTERNAL_ASSETS = {
   '/internal.css': ['internal.css', 'text/css; charset=utf-8'],
@@ -70,6 +73,8 @@ const INTERNAL_ASSETS = {
   '/start.css': ['start.css', 'text/css; charset=utf-8'],
   '/start.js': ['start.js', 'text/javascript; charset=utf-8'],
   '/egg.svg': ['egg.svg', 'image/svg+xml'],
+  '/reader.css': ['reader.css', 'text/css; charset=utf-8'],
+  '/reader.js': ['reader.js', 'text/javascript; charset=utf-8'],
 };
 const EGG_FAVICON = 'tamago://assets/egg.svg';
 
@@ -155,6 +160,9 @@ const DEFAULT_SETTINGS = {
   crashReports: false,
   // 内蔵翻訳の翻訳先言語。既定は日本語
   translateLang: 'ja',
+  // リーダーモード。既定は横書き、明暗はテーマ追従（auto）
+  readerVertical: false,
+  readerTheme: 'auto', // 'auto' | 'light' | 'dark'
 };
 
 function clampNumber(value, min, max, fallback) {
@@ -213,6 +221,8 @@ function sanitizeSettings(raw) {
   out.webstoreBadge = src.webstoreBadge !== false;
   out.crashReports = Boolean(src.crashReports);
   out.translateLang = sanitizeTranslateLang(src.translateLang);
+  out.readerVertical = Boolean(src.readerVertical);
+  out.readerTheme = ['auto', 'light', 'dark'].includes(src.readerTheme) ? src.readerTheme : 'auto';
   return out;
 }
 
@@ -263,6 +273,8 @@ let typingBest = null; // タイピングゲームのベスト { score, accuracy
 // Chrome拡張（展開済みフォルダ）。{ path, enabled, name, version, popup }
 // に実行時の id / error を足して持つ。保存するのは id/error 以外。
 let extensions = [];
+// インポートしたパスワード。password は safeStorage で暗号化した base64 だけを持つ
+let passwords = []; // { id, name, url, username, encrypted, createdAt }
 const downloadItems = new Map(); // id -> { item, ctx, entry }
 let nextDataId = 1;
 let crashReporterHost = null;
@@ -364,12 +376,34 @@ function loadData() {
       };
     });
 
-  const ids = [...bookmarks, ...history, ...downloads].map((item) => Number(item.id) || 0);
+  const savedPasswords = readJson('passwords.json', []);
+  passwords = Array.isArray(savedPasswords)
+    ? savedPasswords
+        .filter((entry) => entry && /^https?:/i.test(entry.url || '')
+          && typeof entry.encrypted === 'string' && entry.encrypted)
+        .slice(0, 5000)
+        .map((entry) => ({
+          id: normalizeId(entry),
+          name: asText(entry.name, 200),
+          url: entry.url.slice(0, 4096),
+          username: asText(entry.username, 500),
+          encrypted: entry.encrypted,
+          createdAt: Number(entry.createdAt) || 0,
+        }))
+    : [];
+
+  const ids = [...bookmarks, ...history, ...downloads, ...passwords]
+    .map((item) => Number(item.id) || 0);
   nextDataId = Math.max(0, ...ids) + 1;
 }
 
 function saveSettings() { writeJson('settings.json', settings); }
 function saveBookmarks() { writeJson('bookmarks.json', bookmarks); }
+function savePasswords() { writeJson('passwords.json', passwords); }
+// 設定画面へ渡すのはメタ情報だけ。暗号文も平文も渡さない
+function publicPasswords() {
+  return passwords.map(({ id, name, url, username }) => ({ id, name, url, username }));
+}
 function saveDownloads() { writeJson('downloads.json', downloads.slice(0, 100)); }
 function saveExtensions() {
   writeJson('extensions.json', extensions.map((entry) => ({
@@ -501,6 +535,9 @@ host.loadExtensionInto = loadExtensionInto;
 host.loadedMapFor = loadedMapFor;
 host.closeExtensionPopup = closeExtensionPopup;
 host.fetchWithTimeout = fetchWithTimeout;
+host.toggleReader = (ctx, tab) => toggleReader(ctx, tab);
+host.canReader = (tab) => canReaderTab(tab);
+host.passwordMenuItems = (ctx, tab) => passwordMenuItems(ctx, tab);
 
 function ctxFromSender(sender) {
   for (const ctx of windows) {
@@ -797,6 +834,10 @@ function sendState(ctx) {
     translateState: active && active.translating
       ? 'busy'
       : (active && active.translated ? 'on' : 'off'),
+    // リーダーモードボタン用。内部ページでは出さず、表示中は戻るボタンになる
+    canReader: Boolean(active && (/^(https?|file):/i.test(active.url || '')
+      || tamagoHost(active.url) === 'reader')),
+    readerActive: Boolean(active && tamagoHost(active.url) === 'reader'),
   });
 }
 
@@ -821,7 +862,7 @@ function switchWorkspace(ctx, delta) {
 // host を渡すと内部ページ向けに、そのページに必要なデータだけに絞る。
 // UI（renderer）向けは host なしで全部渡す。
 // typing / newtab / error / 未知ホストに履歴やブックマークを渡さない。
-function dataStateFor(ctx, host = null) {
+function dataStateFor(ctx, host = null, tab = null) {
   const full = {
     settings,
     bookmarks,
@@ -832,6 +873,7 @@ function dataStateFor(ctx, host = null) {
     incognito: ctx.incognito,
     typingBest: ctx.incognito ? null : typingBest,
     extensions: publicExtensions(),
+    passwords: publicPasswords(),
     update: getUpdateState(),
     passkey: passkeyStatus(),
     versions: {
@@ -846,14 +888,38 @@ function dataStateFor(ctx, host = null) {
     windowId: ctx.id,
     incognito: ctx.incognito,
     // テーマ反映と検索エンジンだけは全内部ページで使う
-    settings: { bgColor: settings.bgColor, searchEngine: settings.searchEngine },
+    settings: {
+      bgColor: settings.bgColor,
+      searchEngine: settings.searchEngine,
+      animations: settings.animations !== false,
+    },
     bookmarks: [],
     history: [],
     downloads: [],
     typingBest: null,
     extensions: [],
+    passwords: [],
   };
-  if (host === 'settings') return { ...base, settings, extensions: full.extensions };
+  if (host === 'settings') {
+    return { ...base, settings, extensions: full.extensions, passwords: full.passwords };
+  }
+  if (host === 'reader') {
+    const content = tab && tab.reader ? tab.reader : null;
+    return {
+      ...base,
+      reader: {
+        title: content ? content.title : '',
+        html: content ? content.html : '',
+        url: content ? content.url : '',
+        dark: readerIsDark({
+          readerTheme: settings.readerTheme,
+          bgColor: settings.bgColor,
+          incognito: ctx.incognito,
+        }),
+        vertical: Boolean(settings.readerVertical),
+      },
+    };
+  }
   if (host === 'history') return { ...base, history: full.history };
   if (host === 'bookmarks') return { ...base, bookmarks };
   if (host === 'downloads') return { ...base, downloads: full.downloads };
@@ -870,7 +936,7 @@ function sendDataStateTo(ctx) {
   // 開いている内部ページ（tamago://…）には、そのページに必要な分だけ流す
   for (const tab of ctx.tabs.values()) {
     if (tab.view && isTamagoUrl(tab.url)) {
-      tab.view.webContents.send('internal:data', dataStateFor(ctx, tamagoHost(tab.url)));
+      tab.view.webContents.send('internal:data', dataStateFor(ctx, tamagoHost(tab.url), tab));
     }
   }
 }
@@ -1265,6 +1331,10 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
     }
     tab.url = targetUrl;
     tab.pendingUrl = '';
+    // 元ページ以外へ移ったらリーダーの本文は捨てる（戻る／進むでは保持）
+    if (tab.reader && tamagoHost(targetUrl) !== 'reader' && targetUrl !== tab.reader.url) {
+      tab.reader = null;
+    }
     // エラー画面以外へ移ったら、表示用の元URLは捨てる
     if (tamagoHost(targetUrl) !== 'error') tab.errorUrl = '';
     if (isStartPage(targetUrl)) {
@@ -1581,6 +1651,7 @@ function createTab(ctx, url, {
     hasVideo: false, // PiPボタンを出すかどうか（preloadが報告）
     pipActive: false,
     translated: false, // 内蔵翻訳で訳文表示中か
+    reader: null, // リーダーモードの抽出済み本文 { title, html, url }
     translating: false,
     devtoolsView: null, // ドッキングDevTools用View（タブごと）
     crashCount: 0,
@@ -1590,7 +1661,7 @@ function createTab(ctx, url, {
     const titles = {
       settings: '設定', history: '履歴', bookmarks: 'ブックマーク',
       downloads: 'ダウンロード', about: 'tamagoについて', version: 'tamagoについて',
-      typing: 'タイピングゲーム', newtab: '新しいタブ',
+      typing: 'タイピングゲーム', newtab: '新しいタブ', reader: 'リーダーモード',
     };
     const host = tamagoHost(target);
     tab.title = Object.hasOwn(titles, host) ? titles[host] : 'tamago';
@@ -3637,6 +3708,18 @@ ipcMain.on('extensions:open-pinned', (event, extPath, anchor) => withCtx(event, 
 ipcMain.on('nav:toggle-translate', (event) => withCtx(event, (ctx) => {
   togglePageTranslation(ctx, ctx.tabs.get(ctx.activeTabId)).catch(() => {});
 }));
+ipcMain.on('nav:toggle-reader', (event) => withCtx(event, (ctx) => {
+  toggleReader(ctx, ctx.tabs.get(ctx.activeTabId)).catch(() => {});
+}));
+ipcMain.handle('import:bookmarks', (event) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return { ok: false };
+  return importBookmarks(ctxFromSender(event.sender));
+});
+ipcMain.handle('import:passwords', (event) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return { ok: false };
+  return importPasswords(ctxFromSender(event.sender));
+});
+ipcMain.on('passwords:remove', (event, id) => withCtx(event, () => removePassword(id)));
 // ポップアップ外クリック（透明キャッチャー）と翻訳ポップアップの操作。
 // 送信元がそのウィンドウのオーバーレイViewであることを確認する。
 function withOverlayCtx(event, viewKey, fn) {
@@ -3738,6 +3821,200 @@ ipcMain.on('crash:open-issue', (event) => withCtx(event, (ctx) => {
   shell.openExternal(crashReporterHost.issueUrl()).catch(() => {});
 }));
 
+
+// ---------- インポート（ブックマーク／パスワード） ----------
+// ファイル選択はmain側ダイアログ。解析は import-data.js の純粋関数。
+async function pickImportFile(ctx, title, extensions) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return null;
+  const result = await dialog.showOpenDialog(ctx.win, {
+    title,
+    properties: ['openFile'],
+    filters: [{ name: title, extensions }, { name: 'すべてのファイル', extensions: ['*'] }],
+  });
+  if (result.canceled || result.filePaths.length === 0) return null;
+  try {
+    return fs.readFileSync(result.filePaths[0], 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+async function importBookmarks(ctx) {
+  const text = await pickImportFile(ctx, 'ブックマークHTMLを選ぶ', ['html', 'htm']);
+  if (text === null) return { ok: false, cancelled: true };
+  const entries = parseBookmarksHtml(text);
+  if (entries.length === 0) {
+    toast(ctx, 'ブックマークが見つかりませんでした');
+    return { ok: false, added: 0, skipped: 0 };
+  }
+  const known = new Set(bookmarks.map((b) => b.url));
+  let added = 0;
+  let skipped = 0;
+  const fresh = [];
+  for (const entry of entries) {
+    if (known.has(entry.url) || bookmarks.length + fresh.length >= 1000) {
+      skipped += 1;
+      continue;
+    }
+    known.add(entry.url);
+    fresh.push({
+      id: nextDataId++,
+      title: entry.title.slice(0, 500),
+      url: entry.url.slice(0, 4096),
+      createdAt: Date.now(),
+      favicon: '',
+    });
+    added += 1;
+  }
+  bookmarks = [...fresh, ...bookmarks];
+  saveBookmarks();
+  sendDataState(true);
+  toast(ctx, `ブックマークを${added}件追加しました（${skipped}件スキップ）`);
+  return { ok: true, added, skipped };
+}
+
+async function importPasswords(ctx) {
+  // 平文保存はしない。OSの暗号化が使えない環境では取り込まない
+  const weakBackend = process.platform === 'linux'
+    && typeof safeStorage.getSelectedStorageBackend === 'function'
+    && safeStorage.getSelectedStorageBackend() === 'basic_text';
+  if (!safeStorage.isEncryptionAvailable() || weakBackend) {
+    toast(ctx, 'この環境では暗号化保存が使えないため、パスワードを取り込めません');
+    return { ok: false, reason: 'encryption-unavailable', added: 0, skipped: 0 };
+  }
+  const text = await pickImportFile(ctx, 'パスワードCSVを選ぶ', ['csv']);
+  if (text === null) return { ok: false, cancelled: true };
+  const entries = parsePasswordsCsv(text);
+  if (entries.length === 0) {
+    toast(ctx, 'パスワードが見つかりませんでした');
+    return { ok: false, added: 0, skipped: 0 };
+  }
+  const keyOf = (url, username) => `${url}\n${username}`;
+  const known = new Set(passwords.map((entry) => keyOf(entry.url, entry.username)));
+  let added = 0;
+  let skipped = 0;
+  for (const entry of entries) {
+    if (known.has(keyOf(entry.url, entry.username)) || passwords.length >= 5000) {
+      skipped += 1;
+      continue;
+    }
+    known.add(keyOf(entry.url, entry.username));
+    passwords.push({
+      id: nextDataId++,
+      name: entry.name.slice(0, 200),
+      url: entry.url.slice(0, 4096),
+      username: entry.username.slice(0, 500),
+      encrypted: safeStorage.encryptString(entry.password).toString('base64'),
+      createdAt: Date.now(),
+    });
+    added += 1;
+  }
+  savePasswords();
+  sendDataState(true);
+  toast(ctx, `パスワードを${added}件追加しました（${skipped}件スキップ）`);
+  return { ok: true, added, skipped };
+}
+
+function removePassword(id) {
+  passwords = passwords.filter((entry) => entry.id !== id);
+  savePasswords();
+  sendDataState(true);
+}
+
+// 現在のページのオリジンに合う保存パスワード（自動入力用）
+function passwordsForUrl(url) {
+  let origin;
+  try { origin = new URL(url).origin; } catch { return []; }
+  return passwords.filter((entry) => {
+    try { return new URL(entry.url).origin === origin; } catch { return false; }
+  });
+}
+
+// 右クリックメニュー用。シークレットでは出さない（Chromeと同じ扱い）
+function passwordMenuItems(ctx, tab) {
+  if (!ctx || ctx.incognito || !tab || !/^https?:/i.test(tab.url || '')) return [];
+  return passwordsForUrl(tab.url).slice(0, 5).map((entry) => ({
+    label: entry.username
+      ? `保存したパスワードを入力（${entry.username.replace(/&/g, '&&')}）`
+      : '保存したパスワードを入力',
+    click: () => { autofillPassword(ctx, tab, entry); },
+  }));
+}
+
+async function autofillPassword(ctx, tab, entry) {
+  if (!tab.view || tab.view.webContents.isDestroyed()) return;
+  let password;
+  try {
+    password = safeStorage.decryptString(Buffer.from(entry.encrypted, 'base64'));
+  } catch {
+    toast(ctx, 'パスワードを復号できませんでした');
+    return;
+  }
+  const source = `(() => {
+    const username = ${JSON.stringify(entry.username)};
+    const password = ${JSON.stringify(password)};
+    const setValue = (input, value) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype, 'value',
+      ).set;
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const passwordInputs = [...document.querySelectorAll('input[type="password"]')]
+      .filter((input) => input.offsetParent !== null);
+    if (passwordInputs.length === 0) return false;
+    const passwordInput = passwordInputs[0];
+    const form = passwordInput.form;
+    const scope = form || document;
+    const usernameInput = [...scope.querySelectorAll(
+      'input[type="text"], input[type="email"], input:not([type])',
+    )].filter((input) => input.offsetParent !== null).pop();
+    if (username && usernameInput) setValue(usernameInput, username);
+    setValue(passwordInput, password);
+    passwordInput.focus();
+    return true;
+  })()`;
+  try {
+    const filled = await tab.view.webContents.executeJavaScript(source);
+    toast(ctx, filled ? 'パスワードを入力しました' : '入力欄が見つかりませんでした');
+  } catch {
+    toast(ctx, 'パスワードを入力できませんでした');
+  }
+}
+
+// ---------- リーダーモード ----------
+function canReaderTab(tab) {
+  return Boolean(tab && /^(https?|file):/i.test(tab.url || ''));
+}
+
+async function toggleReader(ctx, tab) {
+  if (!ctx || !tab) return;
+  if (tamagoHost(tab.url) === 'reader') {
+    // 表示中なら元のページへ戻る
+    if (tab.reader && tab.reader.url) openUrl(ctx, tab.reader.url);
+    return;
+  }
+  if (!canReaderTab(tab)) return;
+  ensureView(ctx, tab);
+  const wc = tab.view.webContents;
+  if (wc.isDestroyed()) return;
+  let extracted = null;
+  try {
+    extracted = await wc.executeJavaScript(READER_EXTRACT_SOURCE);
+  } catch { /* 抽出失敗として扱う */ }
+  if (!extracted || !extracted.html) {
+    toast(ctx, '本文を抽出できませんでした');
+    return;
+  }
+  tab.reader = {
+    title: String(extracted.title || tab.title || '').slice(0, 500),
+    html: String(extracted.html),
+    url: String(extracted.url || tab.url),
+  };
+  openUrl(ctx, 'tamago://reader');
+}
+
 // ---------- 内部ページ（tamago://）用IPC ----------
 // 送信元が tamago:// を表示中のタブのメインフレームであることを毎回確認する。
 // 外部サイトにはpreloadでAPI自体を公開していないが、二重に守る。
@@ -3755,7 +4032,8 @@ function internalCtxFromSender(event) {
 // ホストごとに使える内部APIを絞る。typing / newtab / error / 未知ホストに
 // 設定変更や履歴全消去の権限は渡さない。
 const INTERNAL_API_ALLOW = {
-  settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open', 'pickExtension', 'setExtensionEnabled', 'removeExtension', 'openExtensionPopup', 'setExtensionPinned'],
+  settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open', 'pickExtension', 'setExtensionEnabled', 'removeExtension', 'openExtensionPopup', 'setExtensionPinned', 'importBookmarks', 'importPasswords', 'removePassword'],
+  reader: ['getState', 'updateSettings', 'open'],
   history: ['getState', 'open', 'removeHistory', 'clearHistory'],
   bookmarks: ['getState', 'open', 'addBookmark', 'removeBookmark'],
   downloads: ['getState', 'open', 'downloadOpenFolder', 'downloadOpenFile', 'downloadCancel', 'downloadClearFinished'],
@@ -3811,10 +4089,32 @@ ipcMain.handle('passkey:invoke', async (event, payload) => {
 
 ipcMain.handle('internal:get-state', (event) => {
   const ctx = internalAllowed(event, 'getState');
-  return ctx ? dataStateFor(ctx, tamagoHost(event.sender.getURL())) : null;
+  if (!ctx) return null;
+  const tab = [...ctx.tabs.values()]
+    .find((entry) => entry.view && entry.view.webContents === event.sender) || null;
+  return dataStateFor(ctx, tamagoHost(event.sender.getURL()), tab);
+});
+ipcMain.handle('internal:import-bookmarks', (event) => {
+  const ctx = internalAllowed(event, 'importBookmarks');
+  return ctx ? importBookmarks(ctx) : { ok: false };
+});
+ipcMain.handle('internal:import-passwords', (event) => {
+  const ctx = internalAllowed(event, 'importPasswords');
+  return ctx ? importPasswords(ctx) : { ok: false };
+});
+ipcMain.on('internal:remove-password', (event, id) => {
+  if (internalAllowed(event, 'removePassword')) removePassword(id);
 });
 ipcMain.on('internal:update-settings', (event, partial) => {
   if (!internalAllowed(event, 'updateSettings')) return;
+  if (tamagoHost(event.sender.getURL()) === 'reader') {
+    const src = partial && typeof partial === 'object' ? partial : {};
+    const filtered = {};
+    if ('readerVertical' in src) filtered.readerVertical = src.readerVertical;
+    if ('readerTheme' in src) filtered.readerTheme = src.readerTheme;
+    updateSettings(filtered);
+    return;
+  }
   updateSettings(partial);
 });
 ipcMain.handle('internal:reset-settings', (event) => (

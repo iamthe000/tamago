@@ -343,6 +343,10 @@ function renderTabs(state) {
   translateButton.hidden = !state.canTranslate;
   translateButton.classList.toggle('active', state.translateState === 'on');
   translateButton.classList.toggle('busy', state.translateState === 'busy');
+  const readerButton = document.getElementById('icon-reader');
+  readerButton.hidden = !state.canReader;
+  readerButton.classList.toggle('active', Boolean(state.readerActive));
+  readerButton.title = state.readerActive ? '元のページへ戻る' : 'リーダーモード';
   translateButton.title = state.translateState === 'busy'
     ? '翻訳しています…'
     : state.translateState === 'on'
@@ -1022,6 +1026,8 @@ const settingEls = {
   extensionsInIncognito: document.getElementById('setting-extensions-incognito'),
   webstoreBadge: document.getElementById('setting-webstore-badge'),
   translateLang: document.getElementById('setting-translate-lang'),
+  readerVertical: document.getElementById('setting-reader-vertical'),
+  readerTheme: document.getElementById('setting-reader-theme'),
   homeUrl: document.getElementById('setting-home-url'),
 };
 
@@ -1087,6 +1093,14 @@ function renderSettings() {
   if (settingEls.translateLang
     && document.activeElement !== settingEls.translateLang) {
     settingEls.translateLang.value = settings.translateLang || 'ja';
+  }
+  if (settingEls.readerVertical
+    && document.activeElement !== settingEls.readerVertical) {
+    settingEls.readerVertical.checked = Boolean(settings.readerVertical);
+  }
+  if (settingEls.readerTheme
+    && document.activeElement !== settingEls.readerTheme) {
+    settingEls.readerTheme.value = settings.readerTheme || 'auto';
   }
   // シークレット有効化の切替で固定アイコンの表示も変わる
   renderPinnedExtensions();
@@ -1197,6 +1211,57 @@ settingEls.tabPinIndicator.addEventListener('change', () => {
 document.getElementById('setting-extension-pick').addEventListener('click', () => {
   api.pickExtension();
 });
+if (settingEls.readerVertical) {
+  settingEls.readerVertical.addEventListener('change', () => {
+    api.updateSettings({ readerVertical: settingEls.readerVertical.checked });
+  });
+}
+if (settingEls.readerTheme) {
+  settingEls.readerTheme.addEventListener('change', () => {
+    api.updateSettings({ readerTheme: settingEls.readerTheme.value });
+  });
+}
+// インポート結果は設定パネル内に件数を出す（トーストと二重に確認できる）
+function showImportResult(label, result) {
+  const note = document.getElementById('import-result');
+  if (!note || !result || result.cancelled) return;
+  note.hidden = false;
+  note.textContent = result.ok
+    ? `${label}を${result.added}件追加しました（${result.skipped}件スキップ）`
+    : `${label}を取り込めませんでした`;
+}
+document.getElementById('setting-import-bookmarks').addEventListener('click', async () => {
+  showImportResult('ブックマーク', await api.importBookmarks().catch(() => null));
+});
+document.getElementById('setting-import-passwords').addEventListener('click', async () => {
+  showImportResult('パスワード', await api.importPasswords().catch(() => null));
+});
+function renderPasswords() {
+  const list = document.getElementById('password-list');
+  if (!list) return;
+  list.replaceChildren();
+  for (const entry of dataState.passwords || []) {
+    const li = document.createElement('li');
+    li.className = 'list-item';
+    const main = document.createElement('div');
+    main.className = 'list-item-main';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'list-item-title';
+    titleEl.textContent = entry.name || entry.url;
+    const subEl = document.createElement('div');
+    subEl.className = 'list-item-sub';
+    subEl.textContent = entry.username ? `${entry.username} / ${entry.url}` : entry.url;
+    subEl.title = subEl.textContent;
+    main.append(titleEl, subEl);
+    const del = document.createElement('button');
+    del.className = 'list-item-delete';
+    del.innerHTML = CLOSE_ICON;
+    del.title = '削除';
+    del.addEventListener('click', () => api.removePassword(entry.id));
+    li.append(main, del);
+    list.appendChild(li);
+  }
+}
 document.getElementById('setting-crash-issue').addEventListener('click', () => {
   api.openCrashIssue();
 });
@@ -1328,6 +1393,7 @@ api.onDataState((state) => {
   renderIfChanged('history', state.history, renderHistory);
   renderIfChanged('settings', state.settings, renderSettings);
   renderIfChanged('extensions', state.extensions, renderExtensions);
+  renderIfChanged('passwords', state.passwords, renderPasswords);
   if (document.body.classList.contains('booting')) {
     // 起動時だけ、トップバーがコンテンツパネルの下から滑り出てくる。
     // アニメーション設定オフのときは最初から定位置に出す。
@@ -1381,6 +1447,7 @@ document.getElementById('new-incognito').addEventListener('click', () => api.new
 document.getElementById('home').addEventListener('click', () => api.home());
 document.getElementById('icon-pip').addEventListener('click', () => api.togglePip());
 document.getElementById('icon-translate').addEventListener('click', () => api.toggleTranslate());
+document.getElementById('icon-reader').addEventListener('click', () => api.toggleReader());
 backButton.addEventListener('click', () => api.back());
 forwardButton.addEventListener('click', () => api.forward());
 reloadButton.addEventListener('click', () => {

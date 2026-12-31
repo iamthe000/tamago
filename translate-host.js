@@ -273,6 +273,22 @@ function createTranslateHost(deps) {
         click: () => { togglePageTranslation(ctx, tab); },
       });
     }
+    if (typeof deps.canReader === 'function' && deps.canReader(tab)
+      && typeof deps.toggleReader === 'function') {
+      if (template.length > 0) template.push({ type: 'separator' });
+      template.push({
+        label: 'リーダーモードで開く',
+        click: () => { deps.toggleReader(ctx, tab); },
+      });
+    }
+    // 保存したパスワードの入力（オリジンが合うものだけ、シークレットでは出ない）
+    if (typeof deps.passwordMenuItems === 'function') {
+      const passwordItems = deps.passwordMenuItems(ctx, tab);
+      if (passwordItems.length > 0) {
+        if (template.length > 0) template.push({ type: 'separator' });
+        template.push(...passwordItems);
+      }
+    }
     // chrome.contextMenus で拡張が登録した項目も足す
     if (typeof deps.chromeContextMenuItems === 'function') {
       const extItems = deps.chromeContextMenuItems(ctx, tab, params);

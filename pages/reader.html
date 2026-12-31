@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src http: https: data:; style-src 'self'; script-src 'self'">
+<title>リーダーモード</title>
+<link rel="stylesheet" href="reader.css">
+</head>
+<body>
+  <div id="reader-bar">
+    <button id="reader-back" type="button">元のページへ</button>
+    <span id="reader-source"></span>
+    <button id="reader-theme" type="button" title="明暗を切り替え">明暗</button>
+    <button id="reader-vertical" type="button" title="縦書き／横書きを切り替え">縦書き</button>
+  </div>
+  <main id="reader-main">
+    <h1 id="reader-title"></h1>
+    <article id="reader-body"></article>
+    <p id="reader-empty" hidden>表示する本文がありません。元のページを開いて、リーダーモードのボタンから入り直してください。</p>
+  </main>
+  <script src="reader.js"></script>
+</body>
+</html>

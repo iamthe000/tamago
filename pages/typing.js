@@ -374,6 +374,9 @@ async function init() {
   try {
     const state = await window.tamagoAPI.getState();
     applyTheme(state);
+    document.body.classList.toggle(
+      'animations', !state.settings || state.settings.animations !== false,
+    );
     incognito = Boolean(state.incognito);
     if (incognito) {
       // SVGの<g>では hidden プロパティが属性に反映されないため、属性を直接外す
