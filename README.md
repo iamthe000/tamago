@@ -1,5 +1,10 @@
 # tamago
 
+## 0.2.30
+
+- 設定「起動時にタブを折りたたむ」（既定オフ）を追加。オンなら新規ウィンドウから縦タブがアイコン列で始まる（手動開閉は設定を変えない）
+- electron-chrome-extensions（MIT）を統合し、chrome.tabs / windows / contextMenus / action / cookies / notifications / webNavigation 等のAPI層を補完。使えるChrome拡張が増える見込み（Manifest V3のservice workerにも対応）。拡張の追加・固定アイコン・ポップアップ・ウェブストア判定は従来通り。User-Agentはtamagoのまま
+
 ## 0.2.29
 
 - npm版（`npm install -g github:iamthe000/tamago`）でElectron本体が無い場合、公式配布zipを取得・チェックサム検証・展開して起動するよう修正
@@ -306,8 +311,8 @@ ElectronのCrashpadでクラッシュ情報をローカルに記録する。設�
 表示数を絞って残りを「+N」でまとめる。無効化・削除した拡張の
 アイコンは消え、シークレットではシークレット有効化した拡張の
 固定アイコンだけが出る。未読数などのバッジ
-（`chrome.action.setBadgeText`）はElectron側にホストへ伝える
-経路が無いため未対応。
+（`chrome.action.setBadgeText`）はAPI層では受け付けるが、
+固定アイコンへの表示はまだ未対応。
 
 正直な制約：
 
@@ -318,10 +323,13 @@ ElectronのCrashpadでクラッシュ情報をローカルに記録する。設�
   展開→読み込みまで一括でできる（設定でバッジをオフにできる。
   シークレットでは出さない）。判定はmanifestの要求権限等からの
   推定で、実際に動く保証はない
-- 対応APIはElectronのサブセット（content script、tabs、storage、
-  webRequestの一部等）で、動かない拡張もある。declarativeNetRequest
-  やnativeMessagingを使うものはまず動かない。uBlock Origin等の
-  有名どころが動くかは未確認
+- 対応APIはElectron標準＋electron-chrome-extensions（MIT）による
+  補完（tabs、windows、contextMenus、action、cookies、
+  notifications、webNavigation、storage等。Manifest V3の
+  service workerにも対応）だが、Chrome完全互換ではない。
+  declarativeNetRequestやnativeMessagingを使うものはまず動かない。
+  拡張の右クリックメニュー項目はページの右クリックメニューに
+  表示される
 - 読み込むのは自分で明示的に選んだフォルダ（またはバッジで追加
   したもの）だけ。`tamago://` 内部ページには注入されない
 - シークレットウィンドウでは既定で無効（拡張は閲覧内容を

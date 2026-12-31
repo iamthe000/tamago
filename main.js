@@ -10,6 +10,7 @@ const { createDevtoolsHost, DEVTOOLS_BAR_HEIGHT } = require('./devtools-host');
 const { createExtensionPopup } = require('./extension-popup');
 const { createTranslateHost } = require('./translate-host');
 const { createExtensionHost } = require('./extension-host');
+const { createChromeExtensionsHost } = require('./chrome-extensions-host');
 const { PIP_TOGGLE_SOURCE } = require('./pip');
 const { sanitizeExtensionEntries } = require('./extensions');
 const { sanitizeTranslateLang } = require('./translate');
@@ -139,6 +140,9 @@ const DEFAULT_SETTINGS = {
   addressSuggest: true,
   // UIの小さなアニメーション。既定オン、設定でオフにできる
   animations: true,
+  // 起動時（新規ウィンドウ含む）から縦タブを折りたたんでおく。既定オフ。
+  // 手動の開閉はこの設定を書き換えない
+  startSidebarCollapsed: false,
   // タブ右側の状態アイコン。既定は右クリック操作を優先して非表示
   showTabAudioIndicator: false,
   showTabPinIndicator: false,
@@ -202,6 +206,7 @@ function sanitizeSettings(raw) {
   out.autoUpdateCheck = src.autoUpdateCheck !== false;
   out.addressSuggest = src.addressSuggest !== false;
   out.animations = src.animations !== false;
+  out.startSidebarCollapsed = Boolean(src.startSidebarCollapsed);
   out.showTabAudioIndicator = Boolean(src.showTabAudioIndicator);
   out.showTabPinIndicator = Boolean(src.showTabPinIndicator);
   out.extensionsInIncognito = Boolean(src.extensionsInIncognito);
@@ -426,6 +431,9 @@ const host = {
   activateTab,
   ensureView,
   createTab,
+  closeTab,
+  createWindow,
+  startPageUrl,
   confirmOpenExternal,
   isTamagoUrl,
   getSearchEngine: currentSearchEngine,
@@ -476,7 +484,16 @@ const {
   setExtensionPinned,
   removeExtensionEntry,
 } = extensionHost;
+const chromeExtensionsHost = createChromeExtensionsHost(host);
+const {
+  ensureChromeExtensions,
+  trackTab: trackChromeExtensionTab,
+  untrackTab: untrackChromeExtensionTab,
+  selectTab: selectChromeExtensionTab,
+  contextMenuItems: chromeExtensionContextMenuItems,
+} = chromeExtensionsHost;
 // モジュール同士の遅延参照を解決する
+host.chromeContextMenuItems = chromeExtensionContextMenuItems;
 host.toast = toast;
 host.readExtensionManifest = readExtensionManifest;
 host.syncAllExtensionSessions = syncAllExtensionSessions;
@@ -1149,6 +1166,8 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   }
   tab.view = view;
   tab.sleeping = false;
+  // chrome.tabs 等のAPI層にこのタブを見せる（electron-chrome-extensions）
+  trackChromeExtensionTab(ctx, tab);
   tab.zoomApplied = false;
   const wc = view.webContents;
   // 休止・クローズでViewを作り直したあと、古いViewのイベントで
@@ -1390,6 +1409,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
         ctx.win.contentView.removeChildView(view);
       }
       tab.view = null;
+      untrackChromeExtensionTab(ctx, wc);
       destroyTabDevTools(ctx, tab);
       try { wc.close(); } catch { /* 落ちたレンダラーの後始末 */ }
       sendState(ctx);
@@ -1402,6 +1422,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
       ctx.win.contentView.removeChildView(view);
     }
     tab.view = null;
+    untrackChromeExtensionTab(ctx, wc);
     destroyTabDevTools(ctx, tab);
     try { wc.close(); } catch { /* 落ちたレンダラーの後始末 */ }
     if (wasActive) {
@@ -1511,6 +1532,7 @@ function activateTab(ctx, id) {
   closeExtensionPopup(ctx);
   closeTranslatePopup(ctx);
   attachActiveView(ctx); // 遅延読み込み・休止タブはここで読み込む
+  selectChromeExtensionTab(ctx, tab);
   updateWebstoreBadge(ctx);
   // 読み込みが始まっておらず about:blank のままなら読み直す
   const wc = tab.view && tab.view.webContents;
@@ -1624,6 +1646,7 @@ function closeTab(ctx, id) {
   if (tab.view) {
     const view = tab.view;
     tab.view = null;
+    untrackChromeExtensionTab(ctx, view.webContents);
     view.webContents.close();
   }
 
@@ -1758,6 +1781,7 @@ function sleepTab(ctx, tab) {
   tab.sleeping = true;
   const view = tab.view;
   tab.view = null;
+  untrackChromeExtensionTab(ctx, view.webContents);
   view.webContents.close();
   sendState(ctx);
 }
@@ -2584,7 +2608,7 @@ function createWindowInner({ incognito = false, restore = false, initialUrls = [
     activeTabId: null,
     workspace: 0,
     sidePanelOpen: false,
-    sidebarCollapsed: false,
+    sidebarCollapsed: Boolean(settings.startSidebarCollapsed),
     sidebarHover: false,
     tabMenuView: null, // タブ右クリックメニューの透明オーバーレイ
     tabMenuTargetId: null,
@@ -2620,6 +2644,9 @@ function createWindowInner({ incognito = false, restore = false, initialUrls = [
   };
   windows.add(ctx);
   setupSessionHandlers(ses, incognito ? ctx : null);
+  // chrome.* API層（electron-chrome-extensions）。拡張自体の読み込みは
+  // extension-host 側の既存仕様（シークレット既定オフ）のまま。
+  ensureChromeExtensions(ses);
   // シークレットへの拡張読み込みは設定次第（既定オフ）。初期タブは
   // 内部ページなので、読み込み完了を待たずに開いてよい。
   if (incognito) {
@@ -3180,10 +3207,14 @@ function withCtx(event, fn) {
 ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   // UIが再読み込みされたら、main側のパネル/格納状態も初期に戻してずれないようにする
   ctx.sidePanelOpen = false;
-  ctx.sidebarCollapsed = false;
+  ctx.sidebarCollapsed = Boolean(settings.startSidebarCollapsed);
+  ctx.sidebarHover = false;
   closeTabMenu(ctx);
   hideAddressSuggest(ctx);
-  ctx.win.webContents.send('window:mode', { incognito: ctx.incognito });
+  ctx.win.webContents.send('window:mode', {
+    incognito: ctx.incognito,
+    sidebarCollapsed: ctx.sidebarCollapsed,
+  });
   // タブはUIの読み込み完了前に作られるため、UI側が後から前面に来て
   // コンテンツを覆う競合があり得る。準備完了時点で付け直して最前面にする。
   attachActiveView(ctx);
@@ -3952,6 +3983,7 @@ app.whenReady().then(async () => {
   crashReporterHost = createCrashReporter({ app, getSettings: () => settings, diag });
   crashReporterHost.start();
   setupSessionHandlers(session.defaultSession, null);
+  ensureChromeExtensions(session.defaultSession);
   // 拡張は最初のページ読み込み前に読み込んでおく（content scriptのため）。
   // 壊れた拡張で起動が止まらないよう、待ち時間に上限を付ける。
   await Promise.race([

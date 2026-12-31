@@ -233,6 +233,11 @@
           </label>
           <p class="panel-note">タブやメニュー、通知ピルが小さく弾む動きを付けます。オフにすると動きは一切出ません（OSの「視差効果を減らす」設定も尊重します）。</p>
           <label class="check-row">
+            <input id="setting-start-sidebar-collapsed" type="checkbox">
+            <span>起動時にタブを折りたたむ</span>
+          </label>
+          <p class="panel-note">オンにすると、新しいウィンドウを開いたときから縦タブがアイコン列に折りたたまれた状態で始まります。手動で開閉してもこの設定は変わりません。</p>
+          <label class="check-row">
             <input id="setting-tab-audio-indicator" type="checkbox">
             <span>タブ右側にミュート／音声マークを表示</span>
           </label>
@@ -250,7 +255,7 @@
           <p class="panel-note">履歴とブックマークから候補を出します。シークレットウィンドウでは履歴候補は出しません。オフにすると候補は一切出ません。</p>
 
           <h3>拡張機能</h3>
-          <p class="panel-note">Chrome拡張は、展開済みフォルダ（manifest.jsonのあるフォルダ）だけ読み込めます。Chromeウェブストアから直接インストールはできません。対応APIはElectronのサブセット（content script、tabs、storage、webRequestの一部等）で、動かない拡張もあります。uBlock Origin等の有名どころが動くかは未確認です。一覧で「バーに固定」した拡張はトップバー右側にアイコンが出て、クリックでポップアップが小窓表示されます。未読数などのバッジ表示は未対応です。</p>
+          <p class="panel-note">Chrome拡張は、展開済みフォルダ（manifest.jsonのあるフォルダ）だけ読み込めます。Chromeウェブストアから直接インストールはできません。対応APIはElectron標準＋electron-chrome-extensionsによる補完（tabs、windows、contextMenus、action、cookies、notifications等。Manifest V3にも対応）ですが、Chrome完全互換ではなく、動かない拡張もあります。一覧で「バーに固定」した拡張はトップバー右側にアイコンが出て、クリックでポップアップが小窓表示されます。未読数などのバッジ表示は未対応です。</p>
           <button class="pill-button" id="setting-extension-pick">フォルダを選んで追加</button>
           <label class="check-row">
             <input id="setting-extensions-incognito" type="checkbox">

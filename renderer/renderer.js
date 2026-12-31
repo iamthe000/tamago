@@ -50,6 +50,8 @@ let showTabPinIndicator = false;
 // シークレットウィンドウでは卵がサングラスを掛け、背景が暗くなる（CSS側）
 api.onMode((mode) => {
   incognito = Boolean(mode && mode.incognito);
+  // 起動時折りたたみ設定（main側の初期状態に合わせる）
+  if (mode && mode.sidebarCollapsed) setSidebarCollapsed(true);
   document.body.classList.toggle('incognito', incognito);
   document.title = incognito ? 'tamago シークレット' : 'tamago';
 });
@@ -1014,6 +1016,7 @@ const settingEls = {
   autoUpdateCheck: document.getElementById('setting-auto-update'),
   addressSuggest: document.getElementById('setting-address-suggest'),
   animations: document.getElementById('setting-animations'),
+  startSidebarCollapsed: document.getElementById('setting-start-sidebar-collapsed'),
   tabAudioIndicator: document.getElementById('setting-tab-audio-indicator'),
   tabPinIndicator: document.getElementById('setting-tab-pin-indicator'),
   extensionsInIncognito: document.getElementById('setting-extensions-incognito'),
@@ -1061,6 +1064,10 @@ function renderSettings() {
     settingEls.animations.checked = settings.animations !== false;
   }
   document.body.classList.toggle('animations', settings.animations !== false);
+  if (settingEls.startSidebarCollapsed
+    && document.activeElement !== settingEls.startSidebarCollapsed) {
+    settingEls.startSidebarCollapsed.checked = Boolean(settings.startSidebarCollapsed);
+  }
   showTabAudioIndicator = Boolean(settings.showTabAudioIndicator);
   showTabPinIndicator = Boolean(settings.showTabPinIndicator);
   if (settingEls.tabAudioIndicator && document.activeElement !== settingEls.tabAudioIndicator) {
@@ -1169,6 +1176,9 @@ settingEls.downloadAskFilename.addEventListener('change', () => {
 });
 settingEls.autoUpdateCheck.addEventListener('change', () => {
   api.updateSettings({ autoUpdateCheck: settingEls.autoUpdateCheck.checked });
+});
+settingEls.startSidebarCollapsed.addEventListener('change', () => {
+  api.updateSettings({ startSidebarCollapsed: settingEls.startSidebarCollapsed.checked });
 });
 settingEls.animations.addEventListener('change', () => {
   document.body.classList.toggle('animations', settingEls.animations.checked);

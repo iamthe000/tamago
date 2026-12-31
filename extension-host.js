@@ -12,9 +12,9 @@ function createExtensionHost(deps) {
   // ---------- Chrome拡張 ----------
   // Electronの session.loadExtension で、展開済みフォルダ
   // （manifest.jsonのあるフォルダ）だけを読み込む。Chromeウェブストア
-  // からの直接インストールはできない。対応APIはElectronのサブセット
-  // （content script、tabs、storage、webRequestの一部等）で、
-  // 動かない拡張もある。読み込むのはユーザーが設定画面で明示的に
+  // からの直接インストールはできない。対応APIはElectron標準＋
+  // electron-chrome-extensions（chrome-extensions-host.js）による補完
+  // だが、Chrome完全互換ではなく動かない拡張もある。読み込むのはユーザーが設定画面で明示的に
   // 選んだフォルダだけ。tamago:// 内部ページにはcontent scriptの
   // マッチパターンが当たらない（http/https/file向けのため）うえ、
   // 内部APIは送信元URLで二重に守っている。

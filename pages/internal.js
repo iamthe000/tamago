@@ -371,6 +371,17 @@ function renderSettings() {
   box.appendChild(animRow);
   box.appendChild(el('p', 'note',
     'タブやメニュー、通知ピルが小さく弾む動きを付けます。オフにすると動きは一切出ません（OSの「視差効果を減らす」設定も尊重します）。'));
+  const startCollapsedRow = el('label', 'check-row');
+  const startCollapsed = el('input');
+  startCollapsed.type = 'checkbox';
+  startCollapsed.checked = Boolean(s.startSidebarCollapsed);
+  startCollapsed.addEventListener('change', () => {
+    updateSettingsNow({ startSidebarCollapsed: startCollapsed.checked });
+  });
+  startCollapsedRow.append(startCollapsed, el('span', '', '起動時にタブを折りたたむ'));
+  box.appendChild(startCollapsedRow);
+  box.appendChild(el('p', 'note',
+    'オンにすると、新しいウィンドウを開いたときから縦タブがアイコン列に折りたたまれた状態で始まります。手動で開閉してもこの設定は変わりません。'));
 
   box.appendChild(el('h2', '', 'アドレスバー'));
   const suggestRow = el('label', 'check-row');
@@ -386,9 +397,9 @@ function renderSettings() {
   box.appendChild(el('h2', '', '拡張機能'));
   box.appendChild(el('p', 'note',
     'Chrome拡張は、展開済みフォルダ（manifest.jsonのあるフォルダ）だけ読み込めます。'
-    + 'Chromeウェブストアから直接インストールはできません。対応APIはElectronの'
-    + 'サブセット（content script、tabs、storage、webRequestの一部等）で、'
-    + '動かない拡張もあります。uBlock Origin等の有名どころが動くかは未確認です。'
+    + 'Chromeウェブストアから直接インストールはできません。対応APIはElectron標準＋'
+    + 'electron-chrome-extensionsによる補完（tabs、windows、contextMenus、action、cookies、notifications等。Manifest V3にも対応）ですが、'
+    + 'Chrome完全互換ではなく、動かない拡張もあります。'
     + '一覧で「バーに固定」した拡張はトップバー右側にアイコンが出て、'
     + 'クリックでポップアップが小窓表示されます。未読数などのバッジ表示は未対応です。'));
   const pickExt = el('button', 'pill-button', 'フォルダを選んで追加');

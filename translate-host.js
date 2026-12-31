@@ -273,6 +273,14 @@ function createTranslateHost(deps) {
         click: () => { togglePageTranslation(ctx, tab); },
       });
     }
+    // chrome.contextMenus で拡張が登録した項目も足す
+    if (typeof deps.chromeContextMenuItems === 'function') {
+      const extItems = deps.chromeContextMenuItems(ctx, tab, params);
+      if (extItems.length > 0) {
+        if (template.length > 0) template.push({ type: 'separator' });
+        template.push(...extItems);
+      }
+    }
     if (template.length === 0) return;
     Menu.buildFromTemplate(template).popup({ window: ctx.win });
   }
