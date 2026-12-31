@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   onAddressSuggestClosed: (callback) => ipcRenderer.on('address-suggest:closed', () => callback()),
   // 補完候補のオーバーレイ側で使う
   onAddressSuggestInit: (callback) => ipcRenderer.on('address-suggest:init', (_event, init) => callback(init)),
+  onAddressSuggestClear: (callback) => ipcRenderer.on('address-suggest:clear', () => callback()),
   // ウェブストア判定バッジのオーバーレイ側で使う
   onWebstoreBadgeInit: (callback) => ipcRenderer.on('webstore-badge:init', (_event, init) => callback(init)),
   webstoreBadgeHeight: (height) => ipcRenderer.send('ui:webstore-badge-height', height),

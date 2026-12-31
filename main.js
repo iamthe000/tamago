@@ -1446,9 +1446,23 @@ function attachActiveView(ctx) {
       ctx.win.contentView.removeChildView(tab.view);
     }
   }
-  if (!children.includes(active.view)) {
-    ctx.win.contentView.addChildView(active.view);
-  } else if (children[children.length - 1] !== active.view) {
+  const suggestView = ctx.addressSuggestView && !ctx.addressSuggestView.webContents.isDestroyed()
+    ? ctx.addressSuggestView
+    : null;
+  const suggestIndex = suggestView ? children.indexOf(suggestView) : -1;
+  const activeIndex = children.indexOf(active.view);
+  if (activeIndex < 0) {
+    if (suggestIndex >= 0) ctx.win.contentView.addChildView(active.view, suggestIndex);
+    else ctx.win.contentView.addChildView(active.view);
+  } else if (suggestIndex >= 0 && activeIndex > suggestIndex) {
+    // 常駐している補完候補オーバーレイより前面に回っていたら、その直前へ戻す
+    ctx.win.contentView.removeChildView(active.view);
+    const nextSuggestIndex = ctx.win.contentView.children.indexOf(suggestView);
+    ctx.win.contentView.addChildView(
+      active.view,
+      nextSuggestIndex >= 0 ? nextSuggestIndex : undefined,
+    );
+  } else if (suggestIndex < 0 && activeIndex !== children.length - 1) {
     // UI（renderer）より後ろに回っていたら最前面へ
     ctx.win.contentView.removeChildView(active.view);
     ctx.win.contentView.addChildView(active.view);
@@ -1456,11 +1470,10 @@ function attachActiveView(ctx) {
   // DevTools（ドッキング）はページの直上に付け直す
   syncDevToolsView(ctx);
   layout(ctx);
-  // メニュー／補完候補／ポップアップの表示中ならオーバーレイを
-  // 最前面に戻す（コンテンツに埋もれさせない）
+  // メニュー／ポップアップの表示中ならオーバーレイを
+  // 最前面に戻す（補完候補は常駐させているためここでは付け直さない）
   const overlays = [
     [ctx.webstoreBadgeView, Boolean(ctx.webstoreBadgeId)],
-    [ctx.addressSuggestView, ctx.addressSuggestOpen],
     [ctx.extPopupCatcherView, Boolean(ctx.extPopupPath)],
     [ctx.extPopupView, Boolean(ctx.extPopupPath)],
     [ctx.translatePopupView, Boolean(ctx.translatePopupOpen)],
@@ -2951,11 +2964,39 @@ function ensureAddressSuggestView(ctx) {
   wc.on('will-navigate', (event, targetUrl) => {
     if (!targetUrl.startsWith('file://')) event.preventDefault();
   });
+  wc.on('focus', () => {
+    // 候補Viewは表示とクリック専用で、キーボードフォーカスは持たせない
+    if (!ctx.win || ctx.win.isDestroyed() || !ctx.win.isFocused()) return;
+    if (typeof ctx.win.webContents.isFocused === 'function'
+      && ctx.win.webContents.isFocused()) return;
+    ctx.win.webContents.focus();
+    if (ctx.addressSuggestOpen) {
+      ctx.win.webContents.send('ui:refocus-address');
+    }
+  });
   ctx.addressSuggestView = view;
   ctx.addressSuggestReady = wc.loadFile(
     path.join(__dirname, 'renderer', 'address-suggest.html'),
   ).catch(() => {});
   return view;
+}
+
+// 入力開始時に addChildView すると Electron がフォーカスを候補Viewへ
+// 奪ってしまい、入力状態が一瞬キャンセルされる。UI準備完了時に非表示・
+// サイズ0のまま一度だけ常駐させておき、表示時は setVisible/setBounds だけ
+// 切り替える。
+function prepareAddressSuggestView(ctx) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  if (settings.addressSuggest === false) return;
+  const view = ensureAddressSuggestView(ctx);
+  if (ctx.addressSuggestOpen) return;
+  const overlayTop = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+  if (typeof view.setVisible === 'function') view.setVisible(false);
+  view.setBounds({ x: 0, y: overlayTop, width: 0, height: 0 });
+  if (!ctx.win.contentView.children.includes(view)) {
+    ctx.win.contentView.addChildView(view);
+    if (ctx.win.isFocused()) ctx.win.webContents.focus();
+  }
 }
 
 async function showAddressSuggest(ctx, payload) {
@@ -2974,6 +3015,29 @@ async function showAddressSuggest(ctx, payload) {
   const view = ensureAddressSuggestView(ctx);
   const generation = ++ctx.addressSuggestGeneration;
   ctx.addressSuggestOpen = true;
+  const children = ctx.win.contentView.children;
+  const viewIdx = children.indexOf(view);
+  let added = false;
+  if (viewIdx < 0) {
+    // 事前常駐されていなかった場合だけ追加する
+    ctx.win.contentView.addChildView(view);
+    added = true;
+  } else {
+    const active = ctx.tabs.get(ctx.activeTabId);
+    const behindViews = [
+      active && active.view,
+      active && active.devtoolsView,
+      ctx.devtoolsBarView,
+    ].filter(Boolean);
+    if (behindViews.some((behind) => children.indexOf(behind) > viewIdx)) {
+      ctx.win.contentView.addChildView(view);
+      added = true;
+    }
+  }
+  await ctx.addressSuggestReady;
+  // 読み込み待ちの間に閉じられた／新しい候補に置き換わっていたら何もしない
+  if (generation !== ctx.addressSuggestGeneration || !ctx.addressSuggestOpen
+    || !ctx.win || ctx.win.isDestroyed()) return;
   const [width, height] = ctx.win.getContentSize();
   const overlayTop = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
   view.setBounds({
@@ -2982,20 +3046,10 @@ async function showAddressSuggest(ctx, payload) {
     width,
     height: Math.max(0, height - overlayTop),
   });
-  const children = ctx.win.contentView.children;
-  // 入力のたびにViewを付け外しすると、Electronがフォーカスを
-  // 候補Viewへ移してしまうことがある。最初の表示時だけ追加し、
-  // 以後は同じViewへ内容を更新する。
-  if (!children.includes(view)) {
-    ctx.win.contentView.addChildView(view);
-    // 読み込み待ちでblurタイマーが先に発火しないよう、追加直後にも
-    // アドレスバーへフォーカスを戻す。
-    ctx.win.webContents.send('ui:refocus-address');
+  if (typeof view.setVisible === 'function'
+    && (typeof view.getVisible !== 'function' || !view.getVisible())) {
+    view.setVisible(true);
   }
-  await ctx.addressSuggestReady;
-  // 読み込み待ちの間に閉じられた／新しい候補に置き換わっていたら何もしない
-  if (generation !== ctx.addressSuggestGeneration || !ctx.addressSuggestOpen
-    || !ctx.win || ctx.win.isDestroyed()) return;
   view.webContents.send('address-suggest:init', {
     centerX: Number(payload.centerX) || 0,
     top: Math.max(0, (Number(payload.top) || 0) - overlayTop),
@@ -3007,10 +3061,10 @@ async function showAddressSuggest(ctx, payload) {
     bgColor: settings.bgColor,
     activeTabColor: settings.activeTabColor,
   });
-  // WebContentsViewを追加すると、Electronの環境によっては候補Viewへ
-  // キーボードフォーカスが移る。毎回戻しても、renderer側では選択範囲を
-  // 変更しないため入力中の文字列は維持される。
-  if (ctx.win && !ctx.win.isDestroyed()) {
+  // addChildView が走ったフォールバック時だけ、WebContents フォーカスと
+  // アドレスバーフォーカスを明示的に戻す
+  if (added && ctx.win && !ctx.win.isDestroyed()) {
+    if (ctx.win.isFocused()) ctx.win.webContents.focus();
     ctx.win.webContents.send('ui:refocus-address');
   }
 }
@@ -3020,9 +3074,13 @@ function hideAddressSuggest(ctx, notifyUi = false) {
   ctx.addressSuggestGeneration += 1;
   const wasOpen = ctx.addressSuggestOpen;
   ctx.addressSuggestOpen = false;
-  if (ctx.win && !ctx.win.isDestroyed() && ctx.addressSuggestView
-    && ctx.win.contentView.children.includes(ctx.addressSuggestView)) {
-    ctx.win.contentView.removeChildView(ctx.addressSuggestView);
+  const view = ctx.addressSuggestView;
+  if (view && !view.webContents.isDestroyed()) {
+    // removeChildView すると次の表示時に addChildView が再発火して
+    // フォーカスが奪われるため、非表示＋サイズ0で常駐させたままにする
+    view.webContents.send('address-suggest:clear');
+    if (typeof view.setVisible === 'function') view.setVisible(false);
+    view.setBounds({ x: 0, y: TITLEBAR_HEIGHT + TOPBAR_HEIGHT, width: 0, height: 0 });
   }
   if (notifyUi && wasOpen && ctx.win && !ctx.win.isDestroyed()) {
     ctx.win.webContents.send('address-suggest:closed');
@@ -3122,6 +3180,7 @@ ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   // コンテンツを覆う競合があり得る。準備完了時点で付け直して最前面にする。
   attachActiveView(ctx);
   layout(ctx);
+  prepareAddressSuggestView(ctx);
   sendState(ctx);
   sendDataStateTo(ctx);
   sendMaximized(ctx);
@@ -3412,7 +3471,7 @@ ipcMain.on('download:clear-finished', (event) => withCtx(event, (ctx) => {
 // 設定変更の即時反映: レイアウト、ズーム、疑似最大化の下余白。
 // ズームは既定値が変わったときだけ全タブへ反映する
 // （テーマ色等を変えただけで手動ズームが戻らないように）。
-function applySettings({ zoomChanged = false } = {}) {
+function applySettings({ zoomChanged = false, addressSuggestChanged = false } = {}) {
   for (const ctx of windows) {
     if (ctx.win && !ctx.win.isDestroyed()) {
       ctx.win.setBackgroundColor(ctx.incognito ? '#4a4230' : settings.bgColor);
@@ -3424,6 +3483,9 @@ function applySettings({ zoomChanged = false } = {}) {
         if (tab.view) tab.view.webContents.setZoomFactor(settings.defaultZoom);
       }
     }
+    if (addressSuggestChanged && settings.addressSuggest !== false) {
+      prepareAddressSuggestView(ctx);
+    }
     refitPseudoMaximize(ctx);
     updateWebstoreBadge(ctx);
     if (ctx.devtools.open) sendDevToolsBarInit(ctx);
@@ -3434,12 +3496,16 @@ function applySettings({ zoomChanged = false } = {}) {
 function updateSettings(partial) {
   if (!partial || typeof partial !== 'object') return;
   const prevZoom = settings.defaultZoom;
+  const prevAddressSuggest = settings.addressSuggest !== false;
   const prevExtensionsInIncognito = settings.extensionsInIncognito;
   // downloadDir はフォルダ選択ダイアログ／リセット経由でのみ変える
   const { downloadDir: _ignored, ...rest } = partial;
   settings = sanitizeSettings({ ...settings, ...rest });
   saveSettings();
-  applySettings({ zoomChanged: settings.defaultZoom !== prevZoom });
+  applySettings({
+    zoomChanged: settings.defaultZoom !== prevZoom,
+    addressSuggestChanged: (settings.addressSuggest !== false) !== prevAddressSuggest,
+  });
   if (settings.extensionsInIncognito !== prevExtensionsInIncognito) {
     syncAllExtensionSessions().catch(() => {});
   }

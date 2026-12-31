@@ -135,8 +135,12 @@ function createDevtoolsHost(deps) {
     const devtoolsView = ensureTabDevToolsView(ctx, active);
     const barView = ensureDevToolsBarView(ctx);
     for (const view of [devtoolsView, barView]) {
-      if (children.includes(view)) ctx.win.contentView.removeChildView(view);
-      ctx.win.contentView.addChildView(view);
+      if (ctx.win.contentView.children.includes(view)) ctx.win.contentView.removeChildView(view);
+      const suggestIndex = ctx.addressSuggestView
+        ? ctx.win.contentView.children.indexOf(ctx.addressSuggestView)
+        : -1;
+      if (suggestIndex >= 0) ctx.win.contentView.addChildView(view, suggestIndex);
+      else ctx.win.contentView.addChildView(view);
     }
     const wc = active.view.webContents;
     if (!wc.isDevToolsOpened()) {

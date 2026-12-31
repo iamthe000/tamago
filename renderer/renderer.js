@@ -1499,9 +1499,12 @@ address.addEventListener('blur', () => {
     addressBlurTimer = null;
     if (document.activeElement === address) return;
     // 候補Viewの追加・更新などによる一時的なblurでは、編集内容を
-    // 現在URLへ戻さない。候補外クリックなら先に候補が閉じる。
-    if (addressSuggestOpen && addressDirty) {
+    // 現在URLへ戻さない。別のUI要素へ移動した場合は通常どおり閉じる。
+    if (addressSuggestOpen && addressDirty && document.activeElement === document.body) {
+      selectAddressOnFocus = false;
+      refocusingAddress = true;
       address.focus({ preventScroll: true });
+      refocusingAddress = false;
       return;
     }
     closeAddressSuggest();

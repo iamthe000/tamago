@@ -92,14 +92,22 @@ api.onAddressSuggestInit((init) => {
   }
 });
 
+api.onAddressSuggestClear(() => {
+  box.hidden = true;
+  box.replaceChildren();
+});
+
 // 候補外のクリック・右クリック・ホイールで閉じる。オーバーレイが
 // トップバーより下を覆っているので、ページ側に届いて誤作動しない。
+// pointerdown を preventDefault してオーバーレイ側へフォーカスを移さない。
 document.addEventListener('pointerdown', (event) => {
-  if (!box.contains(event.target)) api.closeAddressSuggestOverlay();
+  if (!box.contains(event.target)) {
+    event.preventDefault();
+    api.closeAddressSuggestOverlay();
+  }
 }, true);
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   if (!box.contains(event.target)) api.closeAddressSuggestOverlay();
 }, true);
 document.addEventListener('wheel', () => api.closeAddressSuggestOverlay(), { passive: true });
-window.addEventListener('resize', () => api.closeAddressSuggestOverlay());
