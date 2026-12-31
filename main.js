@@ -1934,9 +1934,9 @@ function setupSessionHandlers(ses, fixedCtx) {
   if (sessionsWithHandlers.has(ses)) return;
   sessionsWithHandlers.add(ses);
 
-  // カメラ・マイク・通知などの許可要求は全部断る。ただしパスキー
-  // （WebAuthn）の publickey-credentials-get/create だけは、https
-  // （またはlocalhost）のオリジンに限って許可する。ここを塞ぐと
+  // カメラ・マイク・通知などの許可要求は全部断る。ただしHTML全画面とPiPは
+  // 許可し、パスキー（WebAuthn）の publickey-credentials-get/createだけは
+  // https（またはlocalhost）のオリジンに限って許可する。ここを塞ぐと
   // Windows Hello等のOS認証に進めず、パスキーが壊れる。
   const webAuthnPermissions = new Set([
     'publickey-credentials-get',
@@ -1956,14 +1956,16 @@ function setupSessionHandlers(ses, fixedCtx) {
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const requestingUrl = (details && details.requestingUrl)
       || (wc && !wc.isDestroyed() ? wc.getURL() : '');
-    callback(permission === 'picture-in-picture'
+    callback(permission === 'fullscreen'
+      || permission === 'picture-in-picture'
       || (webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(requestingUrl)));
   });
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const origin = requestingOrigin
       || (details && details.requestingUrl)
       || (wc && !wc.isDestroyed() ? wc.getURL() : '');
-    return permission === 'picture-in-picture'
+    return permission === 'fullscreen'
+      || permission === 'picture-in-picture'
       || (webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(origin));
   });
   if (ses.setDisplayMediaRequestHandler) {

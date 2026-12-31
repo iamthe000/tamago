@@ -232,7 +232,7 @@ macOS用DMG/ZIPは、GitHub ActionsのmacOS runnerが空いているときに別
 ```sh
 git clone https://github.com/iamthe000/tamago.git
 cd tamago
-git checkout v0.2.19
+git checkout v0.2.20
 npm ci
 npm start
 ```
