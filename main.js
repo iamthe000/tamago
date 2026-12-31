@@ -3330,11 +3330,64 @@ function showSidebarOverlay(ctx) {
   positionSidebarOverlay(ctx);
   if (typeof view.setVisible === 'function') view.setVisible(true);
   sendSidebarOverlayInit(ctx);
+  startSidebarOverlayWatch(ctx);
+}
+
+// オーバーレイは別WebContentsのため、カーソルがコンテンツ側へ移ったときに
+// rendererのpointerleaveが届かないことがある。main側でカーソル位置を
+// 見張り、オーバーレイの外に出たら確実に閉じる。
+// 検索入力中・タブメニュー表示中は閉じない。
+function startSidebarOverlayWatch(ctx) {
+  stopSidebarOverlayWatch(ctx);
+  ctx.sidebarOverlayWatch = setInterval(async () => {
+    if (!ctx.sidebarOverlayOpen || !ctx.win || ctx.win.isDestroyed()) {
+      stopSidebarOverlayWatch(ctx);
+      return;
+    }
+    if (ctx.tabMenuTargetId !== null) return;
+    const cursor = screen.getCursorScreenPoint();
+    const winBounds = ctx.win.getContentBounds();
+    const [width, height] = ctx.win.getContentSize();
+    const rect = sidebarOverlayBounds({
+      windowWidth: width,
+      windowHeight: height,
+      sidebarWidth: settings.sidebarWidth,
+      outerMargin: OUTER_MARGIN,
+      titlebarHeight: TITLEBAR_HEIGHT,
+    });
+    const x = cursor.x - winBounds.x;
+    const y = cursor.y - winBounds.y;
+    const inside = x >= 0 && x < rect.x + rect.width
+      && y >= rect.y - TITLEBAR_HEIGHT && y < rect.y + rect.height;
+    if (inside) return;
+    // 検索入力中は閉じない
+    const view = ctx.sidebarOverlayView;
+    if (view && !view.webContents.isDestroyed()) {
+      try {
+        const holding = await view.webContents.executeJavaScript(
+          "Boolean(document.getElementById('sidebar')?.contains(document.activeElement)"
+          + " && document.activeElement !== document.body)",
+        );
+        if (holding) return;
+      } catch { /* 確認できなければ閉じる側に倒す */ }
+    }
+    ctx.sidebarHover = false;
+    hideSidebarOverlay(ctx);
+    layout(ctx);
+  }, 150);
+}
+
+function stopSidebarOverlayWatch(ctx) {
+  if (ctx && ctx.sidebarOverlayWatch) {
+    clearInterval(ctx.sidebarOverlayWatch);
+    ctx.sidebarOverlayWatch = null;
+  }
 }
 
 function hideSidebarOverlay(ctx) {
   if (!ctx) return;
   ctx.sidebarOverlayOpen = false;
+  stopSidebarOverlayWatch(ctx);
   const view = ctx.sidebarOverlayView;
   if (view && !view.webContents.isDestroyed()) {
     if (typeof view.setVisible === 'function') view.setVisible(false);
