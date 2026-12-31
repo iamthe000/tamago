@@ -16,6 +16,7 @@ const { sanitizeExtensionEntries } = require('./extensions');
 const { sanitizeTranslateLang } = require('./translate');
 const { createCrashReporter } = require('./crash-reporter');
 const { normalizeVolume } = require('./audio-volume');
+const { stableUserAgent } = require('./user-agent');
 const { webstoreDetailId } = require('./webstore');
 const { parseBookmarksHtml, parsePasswordsCsv } = require('./import-data');
 const { READER_EXTRACT_SOURCE, readerIsDark } = require('./reader');
@@ -2199,6 +2200,14 @@ function setupSessionHandlers(ses, fixedCtx) {
   setupTamagoProtocol(ses);
   if (sessionsWithHandlers.has(ses)) return;
   sessionsWithHandlers.add(ses);
+
+  // UAからバージョン番号を落とす。既定UAは更新のたびに変わるため、
+  // UAでセッションを束縛するサイト（Discord等）ではアップデートの
+  // たびに再ログインさせられる。tamago表記自体は維持する。
+  try {
+    const ua = stableUserAgent(ses.getUserAgent());
+    if (ua) ses.setUserAgent(ua);
+  } catch { /* UAを変えられなくても通常動作は続ける */ }
 
   // カメラ・マイク・通知などの許可要求は全部断る。ただしHTML全画面とPiPは
   // 許可し、パスキー（WebAuthn）の publickey-credentials-get/createだけは
@@ -4461,12 +4470,37 @@ app.whenReady().then(async () => {
   ]);
   screen.on('display-metrics-changed', onDisplayMetricsChanged);
   setInterval(checkTabSleep, 30 * 1000);
+  // ログイン保持（クッキー・localStorage）を定期的にディスクへ。
+  setInterval(() => { flushSessionStorage().catch(() => {}); }, 60 * 1000);
   createWindow({ restore: true, initialUrls: cliUrlsFromArgv(process.argv) });
   scheduleUpdateChecks();
 });
 
+// クッキーとlocalStorage等をディスクへ書き出す。Discordのように
+// localStorageのトークンでログインを保持するサイトでは、終了時に
+// 書き出しが間に合わないと次回再ログインになることがある。
+async function flushSessionStorage() {
+  const ses = session.defaultSession;
+  const jobs = [];
+  try { jobs.push(Promise.resolve(ses.cookies.flushStore())); } catch { /* 無視 */ }
+  try { if (ses.flushStorageData) jobs.push(Promise.resolve(ses.flushStorageData())); } catch { /* 無視 */ }
+  await Promise.allSettled(jobs);
+}
+
+let quitFlushDone = false;
+app.on('before-quit', (event) => {
+  if (quitFlushDone) return;
+  event.preventDefault();
+  quitFlushDone = true;
+  Promise.race([
+    flushSessionStorage(),
+    new Promise((resolve) => { setTimeout(resolve, 3000); }),
+  ]).finally(() => app.quit());
+});
+
 app.on('window-all-closed', () => {
   flushHistory();
+  flushSessionStorage().catch(() => {});
   // 更新再起動の途中は、インストーラー起動前に終了しない
   if (isUpdateRestarting()) return;
   if (process.platform !== 'darwin') app.quit();
