@@ -71,26 +71,68 @@ if (process.platform === 'win32' && isTopFrame
 // SPA内遷移（YouTube等）でも追従するよう、DOM変化と定期確認の両方で見る。
 if (location.protocol === 'http:' || location.protocol === 'https:'
   || location.protocol === 'file:') {
+  // タブ音量。既定（1）のときは監視も上書きもしない。サイト側で
+  // ユーザーが変えた音量を潰さないため、適用は「tamago側で音量を
+  // 設定した直後」と「新しく追加されたメディア」だけに限る。
   let audioVolume = 1;
-  const applyAudioVolume = () => {
-    try {
-      for (const media of document.querySelectorAll('audio,video')) {
-        media.volume = audioVolume;
-      }
-    } catch { /* ページ破棄中 */ }
+  let audioObserver = null;
+  let audioThrottle = null;
+  const pendingMedia = new Set();
+  const normalizeVolume = (value) => {
+    if (value === undefined || value === null || value === '') return 1;
+    const num = Number(value);
+    return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 1;
   };
-  ipcRenderer.on('tab:audio-settings', (_event, state) => {
-    audioVolume = Math.max(0, Math.min(1, Number(state && state.volume) || 0));
-    applyAudioVolume();
-  });
-  const watchAudio = () => {
-    applyAudioVolume();
-    if (document.documentElement) {
-      new MutationObserver(applyAudioVolume).observe(document.documentElement, { childList: true, subtree: true });
+  const applyToMedia = (media) => {
+    try { media.volume = audioVolume; } catch { /* ページ破棄中 */ }
+  };
+  const flushPendingMedia = () => {
+    audioThrottle = null;
+    for (const media of pendingMedia) applyToMedia(media);
+    pendingMedia.clear();
+  };
+  const queueMedia = (node) => {
+    if (!node || node.nodeType !== 1) return;
+    if (node.tagName === 'AUDIO' || node.tagName === 'VIDEO') pendingMedia.add(node);
+    if (node.querySelectorAll) {
+      for (const media of node.querySelectorAll('audio,video')) pendingMedia.add(media);
+    }
+    if (pendingMedia.size && !audioThrottle) {
+      audioThrottle = setTimeout(flushPendingMedia, 250);
     }
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchAudio, { once: true });
-  else watchAudio();
+  const stopAudioWatch = () => {
+    if (audioObserver) { audioObserver.disconnect(); audioObserver = null; }
+    if (audioThrottle) { clearTimeout(audioThrottle); audioThrottle = null; }
+    pendingMedia.clear();
+  };
+  const startAudioWatch = () => {
+    if (audioObserver || !document.documentElement) return;
+    audioObserver = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) queueMedia(node);
+      }
+    });
+    audioObserver.observe(document.documentElement, { childList: true, subtree: true });
+  };
+  ipcRenderer.on('tab:audio-settings', (_event, state) => {
+    const wasCustom = audioVolume !== 1;
+    audioVolume = normalizeVolume(state && state.volume);
+    if (audioVolume === 1) {
+      // tamago側で下げていた分だけ戻して、以後はサイト側に任せる
+      if (wasCustom) {
+        try {
+          for (const media of document.querySelectorAll('audio,video')) applyToMedia(media);
+        } catch { /* ページ破棄中 */ }
+      }
+      stopAudioWatch();
+      return;
+    }
+    try {
+      for (const media of document.querySelectorAll('audio,video')) applyToMedia(media);
+    } catch { /* ページ破棄中 */ }
+    startAudioWatch();
+  });
   let lastVideoState = '';
   const reportVideoState = () => {
     try {

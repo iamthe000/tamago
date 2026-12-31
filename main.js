@@ -14,6 +14,7 @@ const { PIP_TOGGLE_SOURCE } = require('./pip');
 const { sanitizeExtensionEntries } = require('./extensions');
 const { sanitizeTranslateLang } = require('./translate');
 const { createCrashReporter } = require('./crash-reporter');
+const { normalizeVolume } = require('./audio-volume');
 const { webstoreDetailId } = require('./webstore');
 const {
   boundsEqual,
@@ -1549,7 +1550,7 @@ function createTab(ctx, url, {
     zoomFactor: null, // 手動ズーム倍率（nullは既定ズーム）
     muted: Boolean(muted),
     audible: false,
-    volume: Math.max(0, Math.min(1, Number(volume) || 0)),
+    volume: normalizeVolume(volume),
     pinned: Boolean(pinned),
     groupId: String(groupId || ''),
     groupName: String(groupName || ''),
@@ -1665,8 +1666,9 @@ function setTabMuted(ctx, tab, muted) {
 }
 
 function setTabVolume(ctx, tab, volume) {
-  tab.volume = Math.max(0, Math.min(1, Number(volume) || 0));
+  tab.volume = normalizeVolume(volume);
   if (tab.volume === 0) tab.muted = true;
+  else tab.muted = false; // 音量を上げたらミュートも解除する
   applyTabAudio(tab);
   sendState(ctx);
   saveSession(ctx);
@@ -2102,7 +2104,7 @@ function setupSessionHandlers(ses, fixedCtx) {
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const requestingUrl = (details && details.requestingUrl)
       || (wc && !wc.isDestroyed() ? wc.getURL() : '');
-    callback(permission === 'fullscreen'
+    callback((permission === 'fullscreen' && details && details.isMainFrame)
       || permission === 'picture-in-picture'
       || (webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(requestingUrl)));
   });
@@ -2110,7 +2112,7 @@ function setupSessionHandlers(ses, fixedCtx) {
     const origin = requestingOrigin
       || (details && details.requestingUrl)
       || (wc && !wc.isDestroyed() ? wc.getURL() : '');
-    return permission === 'fullscreen'
+    return (permission === 'fullscreen' && details && details.isMainFrame)
       || permission === 'picture-in-picture'
       || (webAuthnPermissions.has(permission) && isSecureWebAuthnOrigin(origin));
   });
