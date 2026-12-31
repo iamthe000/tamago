@@ -1,0 +1,93 @@
+/* リーダーモード。配色は指定値: 明 #d4c8a9 / 暗 #211f1b、文字は逆配色 */
+:root {
+  --reader-bg: #d4c8a9;
+  --reader-fg: #211f1b;
+}
+body.dark {
+  --reader-bg: #211f1b;
+  --reader-fg: #d4c8a9;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--reader-bg);
+  color: var(--reader-fg);
+  font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", serif;
+}
+#reader-bar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  background: var(--reader-bg);
+  border-bottom: 1.5px solid var(--reader-fg);
+  font-family: sans-serif;
+  font-size: 13px;
+}
+#reader-bar button {
+  background: transparent;
+  color: var(--reader-fg);
+  border: 1.5px solid var(--reader-fg);
+  border-radius: 999px;
+  padding: 4px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+#reader-bar button[aria-pressed="true"] {
+  background: var(--reader-fg);
+  color: var(--reader-bg);
+}
+#reader-source {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+#reader-main {
+  max-width: 42em;
+  margin: 0 auto;
+  padding: 32px 24px 80px;
+  font-size: 18px;
+  line-height: 1.9;
+}
+#reader-title {
+  font-size: 1.6em;
+  line-height: 1.5;
+  margin: 0 0 1em;
+}
+#reader-body img {
+  max-width: 100%;
+  height: auto;
+}
+#reader-body a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#reader-body pre {
+  overflow-x: auto;
+  font-size: 0.85em;
+  line-height: 1.6;
+}
+#reader-body blockquote {
+  margin-inline: 0;
+  padding-inline-start: 1em;
+  border-inline-start: 3px solid var(--reader-fg);
+  opacity: 0.9;
+}
+/* 縦書き: 右から左へ。画面の高さいっぱいに列を流す */
+body.vertical #reader-main {
+  writing-mode: vertical-rl;
+  max-width: none;
+  height: calc(100vh - 53px);
+  margin: 0;
+  padding: 24px 32px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+body.vertical #reader-title {
+  margin: 0 0 0 1em;
+}

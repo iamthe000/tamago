@@ -276,6 +276,28 @@
           </div>
           <p class="panel-note">トップバーの翻訳ボタンでページ全体を、選択テキストの右クリックで選択部分を翻訳できます。翻訳のために、ページや選択したテキストの内容が外部（Google翻訳、失敗時はMyMemory）へ送られます。シークレットでも使えますが、内容が外部へ送られる点は同じです。</p>
 
+          <h3>インポート</h3>
+          <button class="pill-button" id="setting-import-bookmarks">ブックマークHTMLを取り込む</button>
+          <button class="pill-button" id="setting-import-passwords">パスワードCSVを取り込む</button>
+          <p class="panel-note">Chrome等のブックマークエクスポート（HTML）とパスワードエクスポート（CSV）を取り込めます。重複はスキップします。パスワードはOSの暗号化で保存し、平文では保存しません。ログイン画面では右クリックから入力できます（シークレットでは出しません）。</p>
+          <p class="panel-note" id="import-result" hidden></p>
+          <ul class="item-list" id="password-list"></ul>
+
+          <h3>リーダーモード</h3>
+          <label class="check-row">
+            <input id="setting-reader-vertical" type="checkbox">
+            <span>縦書きで表示する</span>
+          </label>
+          <div class="setting-row">
+            <label for="setting-reader-theme">明暗</label>
+            <select id="setting-reader-theme">
+              <option value="auto">テーマに合わせる</option>
+              <option value="light">明るい</option>
+              <option value="dark">暗い</option>
+            </select>
+          </div>
+          <p class="panel-note">トップバーの本のボタンか右クリックから、本文だけを読みやすく表示します。リーダー画面でも縦書きと明暗を切り替えられます。</p>
+
           <h3>アップデート</h3>
           <label class="check-row">
             <input id="setting-auto-update" type="checkbox">
@@ -380,6 +402,12 @@
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M4 5.5 h9 M8.5 3.5 v2 c0 3.2-1.9 6.1-4.5 7.8 M6 8.2 c1.2 2.3 3.4 4.4 6 5.3"></path>
               <path d="M13.5 20.5 l3.7-8.5 3.7 8.5 M14.9 17.4 h4.6"></path>
+            </svg>
+          </button>
+          <button id="icon-reader" hidden title="リーダーモード" aria-label="リーダーモード">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 6.5 C10 4.8 6.8 4.3 4 5 v13.5 c2.8-.7 6-.2 8 1.5 c2-1.7 5.2-2.2 8-1.5 V5 c-2.8-.7-6-.2-8 1.5 Z"></path>
+              <path d="M12 6.5 V20"></path>
             </svg>
           </button>
           <button id="icon-pip" hidden title="ピクチャーインピクチャー (Alt+P)" aria-label="ピクチャーインピクチャー">

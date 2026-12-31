@@ -52,7 +52,9 @@
     "extension-host.js",
     "crash-reporter.js",
     "audio-volume.js",
-    "chrome-extensions-host.js"
+    "chrome-extensions-host.js",
+    "import-data.js",
+    "reader.js"
   ],
   "dependencies": {
     "electron-chrome-extensions": "^4.10.0",
@@ -96,7 +98,9 @@
       "extension-host.js",
       "crash-reporter.js",
       "audio-volume.js",
-      "chrome-extensions-host.js"
+      "chrome-extensions-host.js",
+      "import-data.js",
+      "reader.js"
     ],
     "directories": {
       "buildResources": "build",

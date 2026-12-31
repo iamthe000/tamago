@@ -515,6 +515,100 @@ function renderSettings() {
     + '内容が外部（Google翻訳、失敗時はMyMemory）へ送られます。'
     + 'シークレットでも使えますが、内容が外部へ送られる点は同じです。'));
 
+  box.appendChild(el('h2', '', 'インポート'));
+  const importResult = el('p', 'note', '');
+  importResult.hidden = true;
+  const importBookmarksButton = el('button', 'pill-button', 'ブックマークHTMLを取り込む');
+  importBookmarksButton.type = 'button';
+  importBookmarksButton.addEventListener('click', async () => {
+    const result = await window.tamagoAPI.importBookmarks().catch(() => null);
+    state = await window.tamagoAPI.getState();
+    renderSettings();
+    // 再描画で結果表示が消えるため、描画後に同じ文言を出す
+    const note = document.getElementById('import-result');
+    if (note && result && !result.cancelled) {
+      note.hidden = false;
+      note.textContent = result.ok
+        ? `ブックマークを${result.added}件追加しました（${result.skipped}件スキップ）`
+        : 'ブックマークを取り込めませんでした';
+    }
+  });
+  box.appendChild(importBookmarksButton);
+  const importPasswordsButton = el('button', 'pill-button', 'パスワードCSVを取り込む');
+  importPasswordsButton.type = 'button';
+  importPasswordsButton.addEventListener('click', async () => {
+    const result = await window.tamagoAPI.importPasswords().catch(() => null);
+    state = await window.tamagoAPI.getState();
+    renderSettings();
+    const note = document.getElementById('import-result');
+    if (note && result && !result.cancelled) {
+      note.hidden = false;
+      note.textContent = result.ok
+        ? `パスワードを${result.added}件追加しました（${result.skipped}件スキップ）`
+        : 'パスワードを取り込めませんでした';
+    }
+  });
+  box.appendChild(importPasswordsButton);
+  box.appendChild(el('p', 'note',
+    'Chrome等のブックマークエクスポート（HTML）とパスワードエクスポート（CSV）を'
+    + '取り込めます。重複はスキップします。パスワードはOSの暗号化で保存し、'
+    + '平文では保存しません。ログイン画面では右クリックから入力できます'
+    + '（シークレットでは出しません）。'));
+  importResult.id = 'import-result';
+  box.appendChild(importResult);
+  const passwordList = el('ul', 'item-list');
+  const passwordEntries = Array.isArray(state.passwords) ? state.passwords : [];
+  if (passwordEntries.length === 0) {
+    passwordList.appendChild(el('li', 'empty', '保存したパスワードはありません'));
+  }
+  for (const entry of passwordEntries) {
+    const li = el('li');
+    const main = el('div', 'item-main');
+    main.append(
+      el('div', 'item-title', entry.name || entry.url),
+      el('div', 'item-url', entry.username ? `${entry.username} / ${entry.url}` : entry.url),
+    );
+    const remove = el('button', 'icon-button');
+    remove.type = 'button';
+    remove.title = '削除';
+    remove.setAttribute('aria-label', '削除');
+    remove.appendChild(trashIcon());
+    remove.addEventListener('click', () => {
+      window.tamagoAPI.removePassword(entry.id);
+    });
+    li.append(main, remove);
+    passwordList.appendChild(li);
+  }
+  box.appendChild(passwordList);
+
+  box.appendChild(el('h2', '', 'リーダーモード'));
+  const readerVerticalRow = el('label', 'check-row');
+  const readerVertical = el('input');
+  readerVertical.type = 'checkbox';
+  readerVertical.checked = Boolean(s.readerVertical);
+  readerVertical.addEventListener('change', () => {
+    updateSettingsNow({ readerVertical: readerVertical.checked });
+  });
+  readerVerticalRow.append(readerVertical, el('span', '', '縦書きで表示する'));
+  box.appendChild(readerVerticalRow);
+  const readerThemeRow = el('div', 'row');
+  readerThemeRow.appendChild(el('label', '', '明暗'));
+  const readerThemeSelect = el('select');
+  for (const [value, label] of [['auto', 'テーマに合わせる'], ['light', '明るい'], ['dark', '暗い']]) {
+    const option = el('option', '', label);
+    option.value = value;
+    readerThemeSelect.appendChild(option);
+  }
+  readerThemeSelect.value = s.readerTheme || 'auto';
+  readerThemeSelect.addEventListener('change', () => {
+    updateSettingsNow({ readerTheme: readerThemeSelect.value });
+  });
+  readerThemeRow.appendChild(readerThemeSelect);
+  box.appendChild(readerThemeRow);
+  box.appendChild(el('p', 'note',
+    'トップバーの本のボタンか右クリックから、本文だけを読みやすく表示します。'
+    + 'リーダー画面でも縦書きと明暗を切り替えられます。'));
+
   box.appendChild(el('h2', '', 'アップデート'));
   const autoRow = el('label', 'check-row');
   const auto = el('input');
@@ -837,6 +931,9 @@ function render() {
     return;
   }
   applyTheme();
+  document.body.classList.toggle(
+    'animations', !state.settings || state.settings.animations !== false,
+  );
   // SVGの<g>では hidden プロパティが属性に反映されないため、属性を直接切り替える
   document.getElementById('head-sunglasses').toggleAttribute('hidden', !state.incognito);
   const title = Object.hasOwn(TITLES, route) ? TITLES[route] : 'tamago';
