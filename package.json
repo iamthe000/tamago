@@ -1,6 +1,6 @@
 {
   "name": "tamago",
-  "version": "0.2.29",
+  "version": "0.2.30",
   "description": "tamago - 縦タブのシンプルなElectronブラウザ",
   "author": {
     "name": "iamthe000",
@@ -51,9 +51,11 @@
     "translate-host.js",
     "extension-host.js",
     "crash-reporter.js",
-    "audio-volume.js"
+    "audio-volume.js",
+    "chrome-extensions-host.js"
   ],
   "dependencies": {
+    "electron-chrome-extensions": "^4.10.0",
     "electron-updater": "^6.8.11",
     "koffi": "^3.6.0"
   },
@@ -93,7 +95,8 @@
       "translate-host.js",
       "extension-host.js",
       "crash-reporter.js",
-      "audio-volume.js"
+      "audio-volume.js",
+      "chrome-extensions-host.js"
     ],
     "directories": {
       "buildResources": "build",
@@ -167,7 +170,10 @@
     },
     "asarUnpack": [
       "node_modules/koffi/**",
-      "node_modules/@koromix/**"
+      "node_modules/@koromix/**",
+      "node_modules/electron-chrome-extensions/**",
+      "node_modules/debug/**",
+      "node_modules/ms/**"
     ]
   }
 }
