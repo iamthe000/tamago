@@ -38,11 +38,12 @@ const SIDEBAR_COLLAPSED_WIDTH = 64;
 const PANEL_GAP = 14;
 const SIDE_PANEL_WIDTH = 300;
 const TOPBAR_HEIGHT = 42;
-// コンテンツパネルの枠線（1.5px）の内側いっぱいにViewを広げる。
+// コンテンツパネルの枠線（2px）の内側いっぱいにViewを広げる。
 // 以前は内側に8pxの余白を持たせていたが、白い隙間として見えたため廃止。
-// 角は setBorderRadius で丸く切り、パネルの角丸（26px）に合わせる。
+// 角は setBorderRadius で丸く切り、パネル内径（26px - 2px = 24px）に合わせる。
 const PANEL_BORDER_INSET = 2;
 const CONTENT_RADIUS = 24;
+const CONTENT_TOP = TITLEBAR_HEIGHT + PANEL_BORDER_INSET + TOPBAR_HEIGHT;
 
 // スタートページも tamago://newtab として配信する（実ファイルパスを見せない）
 const START_PAGE_BASE = 'tamago://newtab';
@@ -915,7 +916,7 @@ function contentRect(ctx) {
     + PANEL_GAP;
   if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
   x += PANEL_BORDER_INSET;
-  const y = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+  const y = CONTENT_TOP;
   return {
     x,
     y,
@@ -2804,12 +2805,12 @@ function positionWebstoreBadge(ctx) {
   const [width, height] = ctx.win.getContentSize();
   const badgeHeight = Math.min(
     Math.max(40, ctx.webstoreBadgeHeight || 64),
-    Math.max(40, height - TITLEBAR_HEIGHT - TOPBAR_HEIGHT - WEBSTORE_BADGE_MARGIN),
+    Math.max(40, height - CONTENT_TOP - WEBSTORE_BADGE_MARGIN),
   );
   ctx.webstoreBadgeView.setBounds({
     x: Math.max(0, width - OUTER_MARGIN - PANEL_BORDER_INSET
       - WEBSTORE_BADGE_MARGIN - WEBSTORE_BADGE_WIDTH),
-    y: Math.max(TITLEBAR_HEIGHT + TOPBAR_HEIGHT,
+    y: Math.max(CONTENT_TOP,
       height - OUTER_MARGIN - PANEL_BORDER_INSET
         - WEBSTORE_BADGE_MARGIN - badgeHeight),
     width: WEBSTORE_BADGE_WIDTH,
@@ -2990,7 +2991,7 @@ function prepareAddressSuggestView(ctx) {
   if (settings.addressSuggest === false) return;
   const view = ensureAddressSuggestView(ctx);
   if (ctx.addressSuggestOpen) return;
-  const overlayTop = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+  const overlayTop = CONTENT_TOP;
   if (typeof view.setVisible === 'function') view.setVisible(false);
   view.setBounds({ x: 0, y: overlayTop, width: 0, height: 0 });
   if (!ctx.win.contentView.children.includes(view)) {
@@ -3039,7 +3040,7 @@ async function showAddressSuggest(ctx, payload) {
   if (generation !== ctx.addressSuggestGeneration || !ctx.addressSuggestOpen
     || !ctx.win || ctx.win.isDestroyed()) return;
   const [width, height] = ctx.win.getContentSize();
-  const overlayTop = TITLEBAR_HEIGHT + TOPBAR_HEIGHT;
+  const overlayTop = CONTENT_TOP;
   view.setBounds({
     x: 0,
     y: overlayTop,
@@ -3080,7 +3081,7 @@ function hideAddressSuggest(ctx, notifyUi = false) {
     // フォーカスが奪われるため、非表示＋サイズ0で常駐させたままにする
     view.webContents.send('address-suggest:clear');
     if (typeof view.setVisible === 'function') view.setVisible(false);
-    view.setBounds({ x: 0, y: TITLEBAR_HEIGHT + TOPBAR_HEIGHT, width: 0, height: 0 });
+    view.setBounds({ x: 0, y: CONTENT_TOP, width: 0, height: 0 });
   }
   if (notifyUi && wasOpen && ctx.win && !ctx.win.isDestroyed()) {
     ctx.win.webContents.send('address-suggest:closed');

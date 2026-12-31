@@ -722,7 +722,8 @@ body:not(.animations) #sidebar { animation: none !important; }
   display: flex;
   flex-direction: column;
   background: var(--bg);
-  border: 1.5px solid var(--border);
+  /* main.js の PANEL_BORDER_INSET=2 / CONTENT_RADIUS=24 と全DPIで一致させるため整数2px */
+  border: 2px solid var(--border);
   border-radius: 26px;
   overflow: hidden;
 }
