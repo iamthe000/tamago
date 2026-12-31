@@ -946,6 +946,11 @@ function layout(ctx) {
     active.view.setBounds({ x: 0, y: 0, width, height });
     return;
   }
+  if (ctx.nativeFullscreen) {
+    if (typeof active.view.setBorderRadius === 'function') active.view.setBorderRadius(0);
+    active.view.setBounds({ x: 0, y: 0, width, height });
+    return;
+  }
   if (typeof active.view.setBorderRadius === 'function') active.view.setBorderRadius(CONTENT_RADIUS);
   const rect = contentRect(ctx);
   const docked = devtoolsRects(ctx, rect);
@@ -1724,6 +1729,9 @@ function attachShortcuts(ctx, wc) {
       event.preventDefault();
       leaveFullscreenForUi();
       sendUi('ui:focus-find');
+    } else if (key === 'f11') {
+      event.preventDefault();
+      toggleWindowFullscreen(ctx);
     } else if (mod && key === 'd') {
       event.preventDefault();
       leaveFullscreenForUi();
@@ -2101,9 +2109,11 @@ function sendMaximized(ctx) {
   }
 }
 
-function sendHtmlFullscreen(ctx, active) {
+function sendFullscreenUi(ctx) {
   if (ctx.win && !ctx.win.isDestroyed()) {
-    ctx.win.webContents.send('window:html-fullscreen', Boolean(active));
+    ctx.win.webContents.send('window:html-fullscreen', Boolean(
+      ctx.htmlFullscreenTabId !== null || ctx.nativeFullscreen,
+    ));
   }
 }
 
@@ -2141,7 +2151,7 @@ function enterHtmlFullscreen(ctx, tab) {
     destroyTabDevTools(ctx, tab);
     syncDevToolsView(ctx);
   }
-  sendHtmlFullscreen(ctx, true);
+  sendFullscreenUi(ctx);
   layout(ctx);
 }
 
@@ -2149,7 +2159,7 @@ function leaveHtmlFullscreen(ctx, tab, { updateBadge = true } = {}) {
   if (!ctx || ctx.htmlFullscreenTabId === null) return;
   if (tab && tab.id !== ctx.htmlFullscreenTabId) return;
   ctx.htmlFullscreenTabId = null;
-  sendHtmlFullscreen(ctx, false);
+  sendFullscreenUi(ctx);
   layout(ctx);
   if (updateBadge) updateWebstoreBadge(ctx);
 }
@@ -2163,6 +2173,20 @@ function requestExitHtmlFullscreen(ctx, { updateBadge = true } = {}) {
     ctx.win.setFullScreen(false);
   }
   return true;
+}
+
+function toggleWindowFullscreen(ctx) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  // F11はサイトのFullscreenも含めて解除する。
+  if (ctx.htmlFullscreenTabId !== null) {
+    requestExitHtmlFullscreen(ctx);
+    return;
+  }
+  const next = !(ctx.nativeFullscreen || ctx.win.isFullScreen());
+  ctx.nativeFullscreen = next;
+  sendFullscreenUi(ctx);
+  layout(ctx);
+  ctx.win.setFullScreen(next);
 }
 
 // プログラム側のsetBoundsで発生するresize/moveを、ユーザーのドラッグと
@@ -2421,6 +2445,7 @@ function createWindowInner({ incognito = false, restore = false, initialUrls = [
     webstoreBadgeId: '', // 表示中の拡張ID（''なら非表示）
     webstoreBadgeHeight: 64,
     htmlFullscreenTabId: null,
+    nativeFullscreen: false,
     extPopupView: null, // 固定拡張のポップアップ（オーバーレイ）
     extPopupCatcherView: null, // ポップアップ外クリックを受ける透明View
     extPopupPath: '', // 表示中の拡張パス（''なら非表示）
@@ -2500,9 +2525,18 @@ function createWindowInner({ incognito = false, restore = false, initialUrls = [
   ctx.win.on('resize', () => { closeTabMenu(ctx); trackWindowBounds(ctx); layout(ctx); });
   ctx.win.on('move', () => { closeTabMenu(ctx); trackWindowBounds(ctx); });
   ctx.win.on('blur', () => { closeTabMenu(ctx); hideAddressSuggest(ctx, true); closeExtensionPopup(ctx); closeTranslatePopup(ctx); });
+  ctx.win.on('enter-full-screen', () => {
+    ctx.nativeFullscreen = true;
+    sendFullscreenUi(ctx);
+    layout(ctx);
+  });
   ctx.win.on('leave-full-screen', () => {
+    ctx.nativeFullscreen = false;
     if (ctx.htmlFullscreenTabId !== null) {
       leaveHtmlFullscreen(ctx, ctx.tabs.get(ctx.htmlFullscreenTabId));
+    } else {
+      sendFullscreenUi(ctx);
+      layout(ctx);
     }
   });
   ctx.win.on('restore', () => { attachActiveView(ctx); sendMaximized(ctx); });
@@ -2926,7 +2960,7 @@ ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   sendState(ctx);
   sendDataStateTo(ctx);
   sendMaximized(ctx);
-  sendHtmlFullscreen(ctx, ctx.htmlFullscreenTabId !== null);
+  sendFullscreenUi(ctx);
   if (process.env.TAMAGO_E2E === '1' && !e2eReadyReported) {
     e2eReadyReported = true;
     console.log('[tamago-e2e] ui-ready');
