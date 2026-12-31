@@ -331,13 +331,13 @@ body.tab-dragging .tab { cursor: grabbing; }
   justify-content: center;
 }
 .tab-audio { visibility: hidden; cursor: pointer; border-radius: 50%; }
+.tab-audio[hidden], .tab-pin[hidden] { display: none !important; }
 .tab:hover .tab-audio, .tab.active .tab-audio, .tab.audible .tab-audio,
 .tab.muted .tab-audio { visibility: visible; }
 .tab-audio:hover { background: var(--surface-pressed); color: var(--ink); }
 .tab-audio svg, .tab-pin svg { width: 14px; height: 14px; }
 .tab.audible .tab-audio { color: var(--topbar); }
 .tab.muted .tab-audio { color: var(--muted); }
-.tab.pinned { border-color: var(--topbar); }
 .tab-group-header {
   width: 100%;
   min-height: 25px;
