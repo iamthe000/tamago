@@ -8,7 +8,10 @@
 // （新しい Node では Electron の postinstall が展開途中に無言で
 //   終了し、バイナリが無いままインストール成功扱いになることがある）
 const { spawn, spawnSync } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
+const https = require('https');
+const os = require('os');
 const path = require('path');
 
 const appPath = path.join(__dirname, '..');
@@ -25,7 +28,28 @@ function platformPath() {
 }
 
 function electronDir() {
-  return path.dirname(require.resolve('electron/package.json', { paths: [appPath] }));
+  try {
+    return path.dirname(require.resolve('electron/package.json', { paths: [appPath] }));
+  } catch {
+    return null; // npm版では electron が devDependencies なので入っていない
+  }
+}
+
+// package.json の devDependencies から、使う Electron のバージョンを読む
+function electronVersion() {
+  try {
+    const pkg = require(path.join(appPath, 'package.json'));
+    const range = (pkg.devDependencies && pkg.devDependencies.electron)
+      || (pkg.dependencies && pkg.dependencies.electron) || '';
+    const match = String(range).match(/\d+\.\d+\.\d+/);
+    return match ? match[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+function electronZipName(version, platform = process.platform, arch = process.arch) {
+  return `electron-v${version}-${platform}-${arch}.zip`;
 }
 
 // バイナリが揃っていればそのパス、無ければ null。
@@ -115,9 +139,88 @@ async function downloadAndExtract(dir) {
   }
 }
 
+
+// HTTPS GET（リダイレクト追従）。Bufferで返す。
+function httpsGet(url, redirects = 5) {
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers: { 'user-agent': 'tamago' } }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        if (redirects <= 0) reject(new Error('リダイレクトが多すぎます'));
+        else resolve(httpsGet(res.headers.location, redirects - 1));
+        return;
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        reject(new Error(`${url} の取得に失敗しました (HTTP ${res.statusCode})`));
+        return;
+      }
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve(Buffer.concat(chunks)));
+      res.on('error', reject);
+    }).on('error', reject);
+  });
+}
+
+// SHASUMS256.txt から対象ファイルのハッシュを取り出す
+function parseShasums(text, fileName) {
+  for (const line of String(text).split(/\r?\n/)) {
+    const match = line.match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
+    if (match && match[2].trim() === fileName) return match[1].toLowerCase();
+  }
+  return null;
+}
+
+// electron パッケージが無いnpm版向け: 公式配布zipを取得・検証・展開する。
+// 展開先はアプリ直下の .electron、書けなければキャッシュフォルダ。
+async function downloadElectronStandalone() {
+  const version = electronVersion();
+  if (!version) throw new Error('Electron のバージョンが分かりませんでした');
+  const zipName = electronZipName(version);
+  const base = `https://github.com/electron/electron/releases/download/v${version}`;
+
+  let root = path.join(appPath, '.electron', version);
+  try {
+    fs.mkdirSync(root, { recursive: true });
+    fs.accessSync(root, fs.constants.W_OK);
+  } catch {
+    root = path.join(os.homedir(), '.cache', 'tamago', 'electron', version);
+    fs.mkdirSync(root, { recursive: true });
+  }
+  const binary = path.join(root, 'dist', platformPath());
+  if (fs.existsSync(binary)) return binary;
+
+  console.error('tamago: Electron 本体が見つからないので、ダウンロードしています…');
+  const [zip, shasums] = await Promise.all([
+    httpsGet(`${base}/${zipName}`),
+    httpsGet(`${base}/SHASUMS256.txt`),
+  ]);
+  const expected = parseShasums(shasums.toString('utf8'), zipName);
+  const actual = crypto.createHash('sha256').update(zip).digest('hex');
+  if (!expected || expected !== actual) {
+    throw new Error('Electron 本体のチェックサムが一致しませんでした');
+  }
+  const zipPath = path.join(root, zipName);
+  fs.writeFileSync(zipPath, zip);
+  try {
+    extractZip(zipPath, path.join(root, 'dist'));
+  } finally {
+    fs.rmSync(zipPath, { force: true });
+  }
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(binary, 0o755); } catch { /* 展開時に付いていれば問題ない */ }
+  }
+  if (!fs.existsSync(binary)) {
+    throw new Error('Electron 本体を展開しましたが、バイナリが見つかりませんでした');
+  }
+  return binary;
+}
+
 // バイナリが無ければ修復して、そのパスを返す。
 async function ensureElectronBinary() {
   const dir = electronDir();
+  if (!dir) return downloadElectronStandalone();
   const existing = findElectronBinary(dir);
   if (existing) return existing;
 
@@ -180,4 +283,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { ensureElectronBinary, findElectronBinary, platformPath };
+module.exports = { ensureElectronBinary, findElectronBinary, platformPath, electronVersion, electronZipName, parseShasums };
