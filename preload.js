@@ -90,6 +90,9 @@ contextBridge.exposeInMainWorld('browserAPI', {
 
   onState: (callback) => ipcRenderer.on('tabs:state', (_event, state) => callback(state)),
   onDataState: (callback) => ipcRenderer.on('data:state', (_event, state) => callback(state)),
+  onHtmlFullscreen: (callback) => ipcRenderer.on(
+    'window:html-fullscreen', (_event, active) => callback(Boolean(active)),
+  ),
   onFocusAddress: (callback) => ipcRenderer.on('ui:focus-address', () => callback()),
   onRefocusAddress: (callback) => ipcRenderer.on('ui:refocus-address', () => callback()),
   onFocusFind: (callback) => ipcRenderer.on('ui:focus-find', () => callback()),

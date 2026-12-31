@@ -1260,6 +1260,9 @@ api.onMaximized((maximized) => {
   document.body.classList.toggle('maximized', maximized);
   document.getElementById('win-maximize').title = maximized ? '元のサイズに戻す' : '最大化';
 });
+api.onHtmlFullscreen((active) => {
+  document.body.classList.toggle('html-fullscreen', active);
+});
 
 // ---------- ナビゲーション ----------
 api.onState(renderTabs);

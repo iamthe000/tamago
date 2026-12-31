@@ -941,6 +941,12 @@ function layout(ctx) {
     }
     return;
   }
+  if (ctx.htmlFullscreenTabId === active.id) {
+    if (typeof active.view.setBorderRadius === 'function') active.view.setBorderRadius(0);
+    active.view.setBounds({ x: 0, y: 0, width, height });
+    return;
+  }
+  if (typeof active.view.setBorderRadius === 'function') active.view.setBorderRadius(CONTENT_RADIUS);
   const rect = contentRect(ctx);
   const docked = devtoolsRects(ctx, rect);
   active.view.setBounds(docked ? docked.page : rect);
@@ -1099,6 +1105,13 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   // 状態を上書きしないためのガード
   const alive = () => tab.view === view && ctx.tabs.has(tab.id);
 
+  wc.on('enter-html-full-screen', () => {
+    if (alive()) enterHtmlFullscreen(ctx, tab);
+  });
+  wc.on('leave-html-full-screen', () => {
+    if (alive()) leaveHtmlFullscreen(ctx, tab);
+  });
+
   wc.setWindowOpenHandler(({ url: targetUrl }) => {
     // 外部サイトから tamago:// 内部ページを開かせない
     if (isTamagoUrl(targetUrl) && /^https?:/i.test(wc.getURL())) {
@@ -1164,6 +1177,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   });
   const onNavigate = (_event, targetUrl) => {
     if (!alive()) return;
+    if (ctx.htmlFullscreenTabId === tab.id) requestExitHtmlFullscreen(ctx);
     // 別オリジンへ移ったら前のサイトのfaviconを持ち越さない。
     // 新しい候補が来るまでは /favicon.ico を仮候補にしておく。
     if (originOf(targetUrl) !== originOf(tab.url)) {
@@ -1290,6 +1304,9 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   });
   wc.on('render-process-gone', (_event, details) => {
     if (!alive()) return;
+    if (ctx.htmlFullscreenTabId === tab.id) {
+      requestExitHtmlFullscreen(ctx, { updateBadge: false });
+    }
     // レンダラーが落ちるとViewが真っ白のまま固まる。Viewを作り直して
     // 同じURLを読み直す。短時間に繰り返し落ちる場合は止める。
     diag('render-process-gone', {
@@ -1406,6 +1423,9 @@ function attachActiveView(ctx) {
 function activateTab(ctx, id) {
   const tab = ctx.tabs.get(id);
   if (!tab || !ctx.win) return;
+  if (ctx.htmlFullscreenTabId !== null && ctx.htmlFullscreenTabId !== id) {
+    requestExitHtmlFullscreen(ctx);
+  }
   const prev = ctx.tabs.get(ctx.activeTabId);
   if (prev && prev.id !== id) {
     stopFind(ctx, prev);
@@ -1499,6 +1519,10 @@ function closeTab(ctx, id) {
   const ids = [...ctx.tabs.keys()];
   const index = ids.indexOf(id);
   const wasActive = id === ctx.activeTabId;
+
+  if (ctx.htmlFullscreenTabId === id) {
+    requestExitHtmlFullscreen(ctx, { updateBadge: false });
+  }
 
   // Ctrl+Shift+T で戻せるよう覚えておく（シークレットでもメモリ上だけ）
   const closedUrl = tab.errorUrl || tab.pendingUrl || tab.url;
@@ -1671,6 +1695,9 @@ function attachShortcuts(ctx, wc) {
     const sendUi = (channel, arg) => {
       if (ctx.win && !ctx.win.isDestroyed()) ctx.win.webContents.send(channel, arg);
     };
+    const leaveFullscreenForUi = () => {
+      if (ctx.htmlFullscreenTabId !== null) requestExitHtmlFullscreen(ctx);
+    };
     const activeTab = () => ctx.tabs.get(ctx.activeTabId);
 
     if (mod && input.shift && key === 'n') {
@@ -1691,19 +1718,24 @@ function attachShortcuts(ctx, wc) {
       if (ctx.activeTabId !== null) closeTab(ctx, ctx.activeTabId);
     } else if (mod && key === 'l') {
       event.preventDefault();
+      leaveFullscreenForUi();
       sendUi('ui:focus-address');
     } else if (mod && key === 'f') {
       event.preventDefault();
+      leaveFullscreenForUi();
       sendUi('ui:focus-find');
     } else if (mod && key === 'd') {
       event.preventDefault();
+      leaveFullscreenForUi();
       // ブックマークできないページ（新しいタブ等）ではパネルも開かない
       if (toggleCurrentBookmark(ctx)) sendUi('ui:open-panel', 'bookmarks');
     } else if (mod && key === 'h') {
       event.preventDefault();
+      leaveFullscreenForUi();
       sendUi('ui:toggle-panel', 'history');
     } else if (mod && key === 'j') {
       event.preventDefault();
+      leaveFullscreenForUi();
       sendUi('ui:toggle-panel', 'downloads');
     } else if ((mod && (key === 'r' || key === 'f5'))
       || (key === 'f5' && !input.shift && !input.alt)) {
@@ -1743,6 +1775,7 @@ function attachShortcuts(ctx, wc) {
       if (target !== undefined) activateTab(ctx, target);
     } else if (key === 'f12' || (mod && input.shift && key === 'i')) {
       event.preventDefault();
+      leaveFullscreenForUi();
       toggleDevTools(ctx, activeTab());
     } else if (input.alt && !mod && key === 'p') {
       event.preventDefault();
@@ -2066,6 +2099,70 @@ function sendMaximized(ctx) {
   }
 }
 
+function sendHtmlFullscreen(ctx, active) {
+  if (ctx.win && !ctx.win.isDestroyed()) {
+    ctx.win.webContents.send('window:html-fullscreen', Boolean(active));
+  }
+}
+
+function exitDocumentFullscreen(tab) {
+  if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return;
+  tab.view.webContents.executeJavaScript(
+    'if (document.fullscreenElement) document.exitFullscreen().catch(() => {});',
+    true,
+  ).catch(() => {});
+}
+
+// WebContentsViewのHTML FullscreenはBrowserWindowの状態だけでなく、
+// tamago側のUIとViewレイアウトも切り替える必要がある。
+function enterHtmlFullscreen(ctx, tab) {
+  if (!ctx || !tab || !ctx.win || ctx.win.isDestroyed()) return;
+  if (tab.id !== ctx.activeTabId) {
+    // 非表示タブからの要求は画面を奪わず、そのページだけ解除する。
+    exitDocumentFullscreen(tab);
+    return;
+  }
+  if (ctx.htmlFullscreenTabId === tab.id) {
+    layout(ctx);
+    return;
+  }
+  if (ctx.htmlFullscreenTabId !== null) return;
+
+  ctx.htmlFullscreenTabId = tab.id;
+  closeTabMenu(ctx);
+  hideAddressSuggest(ctx, true);
+  closeExtensionPopup(ctx);
+  closeTranslatePopup(ctx);
+  hideWebstoreBadge(ctx, 'html-fullscreen');
+  if (ctx.devtools.open) {
+    ctx.devtools.open = false;
+    destroyTabDevTools(ctx, tab);
+    syncDevToolsView(ctx);
+  }
+  sendHtmlFullscreen(ctx, true);
+  layout(ctx);
+}
+
+function leaveHtmlFullscreen(ctx, tab, { updateBadge = true } = {}) {
+  if (!ctx || ctx.htmlFullscreenTabId === null) return;
+  if (tab && tab.id !== ctx.htmlFullscreenTabId) return;
+  ctx.htmlFullscreenTabId = null;
+  sendHtmlFullscreen(ctx, false);
+  layout(ctx);
+  if (updateBadge) updateWebstoreBadge(ctx);
+}
+
+function requestExitHtmlFullscreen(ctx, { updateBadge = true } = {}) {
+  if (!ctx || ctx.htmlFullscreenTabId === null) return false;
+  const tab = ctx.tabs.get(ctx.htmlFullscreenTabId);
+  exitDocumentFullscreen(tab);
+  leaveHtmlFullscreen(ctx, tab, { updateBadge });
+  if (ctx.win && !ctx.win.isDestroyed() && ctx.win.isFullScreen()) {
+    ctx.win.setFullScreen(false);
+  }
+  return true;
+}
+
 // プログラム側のsetBoundsで発生するresize/moveを、ユーザーのドラッグと
 // 誤認しないための猶予。以前は最大化直後のイベント（途中のboundsや、
 // DPIスケーリング・見えない枠の分だけ目標とずれたbounds）を
@@ -2177,6 +2274,11 @@ function handleNativeMaximize(ctx) {
 
 function trackWindowBounds(ctx) {
   if (!ctx.win || ctx.win.isDestroyed() || ctx.win.isMaximized()) return;
+  // HTML Fullscreen中の画面boundsを通常サイズとして保存しない。
+  if (ctx.htmlFullscreenTabId !== null || ctx.win.isFullScreen()) {
+    layout(ctx);
+    return;
+  }
   const bounds = ctx.win.getBounds();
   if (ctx.boundsChange) {
     // プログラム側の変更の途中。目標に届いたら実boundsを受け入れて終了、
@@ -2316,6 +2418,7 @@ function createWindowInner({ incognito = false, restore = false, initialUrls = [
     webstoreBadgeView: null, // ウェブストア判定バッジの透明オーバーレイ
     webstoreBadgeId: '', // 表示中の拡張ID（''なら非表示）
     webstoreBadgeHeight: 64,
+    htmlFullscreenTabId: null,
     extPopupView: null, // 固定拡張のポップアップ（オーバーレイ）
     extPopupCatcherView: null, // ポップアップ外クリックを受ける透明View
     extPopupPath: '', // 表示中の拡張パス（''なら非表示）
@@ -2395,6 +2498,11 @@ function createWindowInner({ incognito = false, restore = false, initialUrls = [
   ctx.win.on('resize', () => { closeTabMenu(ctx); trackWindowBounds(ctx); layout(ctx); });
   ctx.win.on('move', () => { closeTabMenu(ctx); trackWindowBounds(ctx); });
   ctx.win.on('blur', () => { closeTabMenu(ctx); hideAddressSuggest(ctx, true); closeExtensionPopup(ctx); closeTranslatePopup(ctx); });
+  ctx.win.on('leave-full-screen', () => {
+    if (ctx.htmlFullscreenTabId !== null) {
+      leaveHtmlFullscreen(ctx, ctx.tabs.get(ctx.htmlFullscreenTabId));
+    }
+  });
   ctx.win.on('restore', () => { attachActiveView(ctx); sendMaximized(ctx); });
   ctx.win.on('focus', () => attachActiveView(ctx));
   ctx.win.on('close', () => {
@@ -2548,6 +2656,10 @@ function hideWebstoreBadge(ctx, reason) {
 // （オーバーレイ側がその表示を担当する）。
 async function updateWebstoreBadge(ctx) {
   if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  if (ctx.htmlFullscreenTabId !== null) {
+    hideWebstoreBadge(ctx, 'html-fullscreen');
+    return;
+  }
   const active = ctx.tabs.get(ctx.activeTabId);
   const url = active ? (active.errorUrl || active.url || '') : '';
   const id = webstoreDetailId(url);
@@ -2812,6 +2924,7 @@ ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   sendState(ctx);
   sendDataStateTo(ctx);
   sendMaximized(ctx);
+  sendHtmlFullscreen(ctx, ctx.htmlFullscreenTabId !== null);
   if (process.env.TAMAGO_E2E === '1' && !e2eReadyReported) {
     e2eReadyReported = true;
     console.log('[tamago-e2e] ui-ready');

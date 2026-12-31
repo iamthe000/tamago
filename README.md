@@ -200,6 +200,7 @@ WSL2 ではプロジェクトは `/mnt/c/` ではなく WSL 側のホームに�
     倍率ピルの「100%に戻す」クリックでも戻せる）
   - `Ctrl+1`〜`9` 番号でタブ切替（9は最後のタブ）
   - `F12` / `Ctrl+Shift+I` 開発者ツール（ウィンドウ内ドッキング）
+  - 対応サイトの全画面ボタン / `requestFullscreen()`：UIを隠してページを画面全体に表示（解除はサイト側の操作またはEsc）
   - `Alt+P` ピクチャーインピクチャー
   - `Alt+左` / `Alt+右` 戻る／進む
   - `Esc` パネルを閉じる
@@ -231,7 +232,7 @@ macOS用DMG/ZIPは、GitHub ActionsのmacOS runnerが空いているときに別
 ```sh
 git clone https://github.com/iamthe000/tamago.git
 cd tamago
-git checkout v0.2.18
+git checkout v0.2.19
 npm ci
 npm start
 ```

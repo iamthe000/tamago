@@ -108,6 +108,13 @@ body {
   background: var(--bg);
 }
 
+/* ページのHTML Fullscreen中はWebContentsViewがウィンドウ全体を覆う。
+   UIはDOMに残すが見えなくして、解除時に通常レイアウトへ戻す。 */
+body.html-fullscreen #titlebar,
+body.html-fullscreen #app {
+  visibility: hidden;
+}
+
 .icon { width: 16px; height: 16px; flex: none; display: block; }
 button { font-family: inherit; color: inherit; }
 input { font-family: inherit; color: inherit; }
