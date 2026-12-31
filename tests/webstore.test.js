@@ -27,6 +27,45 @@ test('判定: 素朴な拡張は動きそう、DNRは難しそう、履歴系は
   assert.equal(assessManifest(null), null);
 });
 
+test('判定: 補完済みAPIは理由にしない（alarms/scripting/cookies等）', () => {
+  // uBlock Origin Lite相当: DNRとoffscreenだけが理由になる
+  const lite = assessManifest({
+    manifest_version: 3, name: 'x',
+    permissions: ['alarms', 'declarativeNetRequest', 'offscreen', 'scripting', 'storage'],
+    background: { service_worker: 'sw.js' },
+  });
+  assert.equal(lite.level, 'hard');
+  assert.equal(lite.reasons.length, 2);
+  assert.ok(lite.reasons.every((r) => !/alarms|scripting|service worker/.test(r)));
+  // MV2広告ブロック相当（webRequestBlocking＋常駐background）は動きそう
+  assert.equal(assessManifest({
+    manifest_version: 2, name: 'x',
+    permissions: ['webRequest', 'webRequestBlocking', 'contextMenus', 'cookies',
+      'notifications', 'storage', 'tabs', 'alarms'],
+    background: { page: 'bg.html', persistent: true },
+  }).level, 'likely');
+});
+
+test('判定: 任意権限の未対応APIは難しそうにしない', () => {
+  const result = assessManifest({
+    manifest_version: 3, name: 'x', permissions: ['storage'],
+    optional_permissions: ['nativeMessaging'],
+  });
+  assert.equal(result.level, 'limited');
+  assert.ok(result.reasons[0].includes('任意権限'));
+});
+
+test('判定: commandsとchrome_url_overridesは一部制限', () => {
+  assert.equal(assessManifest({
+    manifest_version: 3, name: 'x', permissions: ['storage'],
+    commands: { _execute_action: {} },
+  }).level, 'limited');
+  assert.equal(assessManifest({
+    manifest_version: 3, name: 'x', permissions: ['storage'],
+    chrome_url_overrides: { newtab: 'newtab.html' },
+  }).level, 'limited');
+});
+
 test('拡張IDの形式', () => {
   assert.equal(isValidExtensionId('cjpalhdlnbpafiamejdnhcphjbkeiagm'), true);
   assert.equal(isValidExtensionId('short'), false);
