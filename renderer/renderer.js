@@ -409,8 +409,9 @@ zoomPill.addEventListener('click', () => api.resetZoom());
 function setSidebarCollapsed(collapsed) {
   sidebarCollapsed = collapsed;
   document.body.classList.toggle('sidebar-collapsed', collapsed);
-  if (!collapsed) document.body.classList.remove('sidebar-hovering');
+  document.body.classList.remove('sidebar-hovering');
   sidebarToggle.title = collapsed ? '縦タブを展開' : '縦タブを格納';
+  api.setSidebarHover(false);
   api.setSidebarCollapsed(collapsed);
 }
 sidebarToggle.addEventListener('click', () => setSidebarCollapsed(!sidebarCollapsed));

@@ -5,12 +5,18 @@ const assert = require('node:assert');
 const Module = require('node:module');
 
 const originalLoad = Module._load;
+let lastMenuTemplate = null;
 Module._load = function (request, ...args) {
   if (request === 'electron') {
     class WebContentsView {}
     return {
       WebContentsView,
-      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      Menu: {
+        buildFromTemplate: (template) => {
+          lastMenuTemplate = template;
+          return { popup() {} };
+        },
+      },
       clipboard: {},
       dialog: {},
       session: {},
@@ -41,6 +47,8 @@ function makeHost() {
     createTab() {},
     confirmOpenExternal() {},
     isTamagoUrl: () => false,
+    getSearchEngine: () => ({ label: 'Google', url: 'https://www.google.com/search?q=' }),
+    searchUrl: (text) => `https://www.google.com/search?q=${encodeURIComponent(text)}`,
   };
 }
 
@@ -64,4 +72,31 @@ test('目的別モジュールが生成でき、公開関数が揃っている',
   }
   assert.deepStrictEqual(host.getUpdateState(), { status: 'idle', version: '', percent: 0 });
   assert.strictEqual(host.isUpdateRestarting(), false);
+});
+
+test('選択テキストの右クリックメニューに現在の検索エンジンで検索が追加される', () => {
+  const opened = [];
+  const host = makeHost();
+  host.createTab = (_ctx, url) => opened.push(url);
+  host.getSettings = () => ({ translateLang: 'ja' });
+  const { showPageContextMenu } = require('../translate-host').createTranslateHost(host);
+  const ctx = { win: { isDestroyed: () => false } };
+
+  lastMenuTemplate = null;
+  showPageContextMenu(ctx, { url: 'https://example.com' }, { selectionText: '  tamago & egg  ' });
+  assert.ok(Array.isArray(lastMenuTemplate));
+  assert.strictEqual(lastMenuTemplate[0].label, 'Googleで「tamago && egg」を検索');
+  lastMenuTemplate[0].click();
+  assert.deepStrictEqual(opened, ['https://www.google.com/search?q=tamago%20%26%20egg']);
+
+  // 長いテキストと改行は省略される
+  lastMenuTemplate = null;
+  const longText = 'あいうえおかきくけこ\nさしすせそたちつてとなにぬねの';
+  showPageContextMenu(ctx, { url: 'https://example.com' }, { selectionText: longText });
+  assert.strictEqual(
+    lastMenuTemplate[0].label,
+    'Googleで「あいうえおかきくけこ さしすせそたちつて…」を検索',
+  );
+  lastMenuTemplate[0].click();
+  assert.strictEqual(opened[1], `https://www.google.com/search?q=${encodeURIComponent(longText)}`);
 });

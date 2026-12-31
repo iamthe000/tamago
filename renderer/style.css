@@ -404,19 +404,6 @@ body.sidebar-collapsed #sidebar {
   padding: 18px 10px;
   align-items: center;
 }
-body.sidebar-collapsed #sidebar:hover {
-  width: var(--sidebar-width);
-  padding: 18px 14px;
-  align-items: stretch;
-  box-shadow: 8px 0 24px rgba(90, 74, 20, 0.12);
-  position: relative;
-  z-index: 20;
-}
-body.sidebar-collapsed #sidebar:hover #sidebar-top { flex-direction: row; gap: 8px; }
-body.sidebar-collapsed #sidebar:hover #sidebar-search { width: auto; padding: 0 10px; justify-content: flex-start; }
-body.sidebar-collapsed #sidebar:hover #sidebar-search-input { display: block; }
-body.sidebar-collapsed #sidebar:hover #workspace-cycle { display: block; }
-body.sidebar-collapsed #sidebar:hover .tab { justify-content: flex-start; }
 body.sidebar-collapsed #sidebar-top {
   flex-direction: column;
   gap: 10px;
@@ -452,6 +439,7 @@ body.sidebar-collapsed.sidebar-hovering #sidebar {
   width: var(--sidebar-width);
   padding: 18px 14px;
   align-items: stretch;
+  box-shadow: 8px 0 24px rgba(90, 74, 20, 0.12);
   position: relative;
   z-index: 20;
   animation: sidebar-pop-in 180ms cubic-bezier(.22, 1.25, .36, 1) both;

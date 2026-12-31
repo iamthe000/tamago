@@ -427,6 +427,8 @@ const host = {
   createTab,
   confirmOpenExternal,
   isTamagoUrl,
+  getSearchEngine: currentSearchEngine,
+  searchUrl,
 };
 const {
   loadWinPasskey,
@@ -701,11 +703,14 @@ function normalizeInput(input) {
   return searchUrl(text);
 }
 
-function searchUrl(text) {
-  const engine = Object.hasOwn(SEARCH_ENGINES, settings.searchEngine)
+function currentSearchEngine() {
+  return Object.hasOwn(SEARCH_ENGINES, settings.searchEngine)
     ? SEARCH_ENGINES[settings.searchEngine]
     : SEARCH_ENGINES.duckduckgo;
-  return engine.url + encodeURIComponent(text);
+}
+
+function searchUrl(text) {
+  return currentSearchEngine().url + encodeURIComponent(text);
 }
 
 function resolveInput(ctx, input) {
@@ -3198,6 +3203,7 @@ ipcMain.on('ui:panel', (event, open) => withCtx(event, (ctx) => {
 }));
 ipcMain.on('ui:sidebar-collapsed', (event, collapsed) => withCtx(event, (ctx) => {
   ctx.sidebarCollapsed = Boolean(collapsed);
+  ctx.sidebarHover = false;
   layout(ctx);
 }));
 ipcMain.on('ui:sidebar-hover', (event, hover) => withCtx(event, (ctx) => {

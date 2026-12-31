@@ -5,7 +5,17 @@ const { WebContentsView, Menu, clipboard } = require('electron');
 const { sanitizeTranslateLang, translateLangLabel, chunkTexts, joinBatch, splitBatch, parseGtxResponse, gtxUrl, parseMyMemoryResponse, myMemoryUrl, guessSourceLang, COLLECT_TEXT_SOURCE, applyTranslationsSource, RESTORE_TEXT_SOURCE } = require('./translate');
 
 function createTranslateHost(deps) {
-  const { TITLEBAR_HEIGHT, TOPBAR_HEIGHT, getSettings, diag, sendState, createTab, ensureView } = deps;
+  const {
+    TITLEBAR_HEIGHT,
+    TOPBAR_HEIGHT,
+    getSettings,
+    diag,
+    sendState,
+    createTab,
+    ensureView,
+    getSearchEngine,
+    searchUrl,
+  } = deps;
   const toast = (...args) => deps.toast(...args);
   const fetchWithTimeout = (...args) => deps.fetchWithTimeout(...args);
 
@@ -205,12 +215,31 @@ function createTranslateHost(deps) {
     });
   }
 
-  // ページ上の右クリックメニュー（選択テキスト翻訳・ページ翻訳など）
+  function formatSearchPreview(text) {
+    const collapsed = text.replace(/\s+/g, ' ').trim();
+    const chars = Array.from(collapsed);
+    const shortened = chars.length > 20 ? `${chars.slice(0, 20).join('')}…` : collapsed;
+    // Electron Menu は '&' をアクセスキー扱いするためエスケープする
+    return shortened.replace(/&/g, '&&');
+  }
+
+  // ページ上の右クリックメニュー（選択テキスト検索・翻訳・ページ翻訳など）
   function showPageContextMenu(ctx, tab, params) {
     if (!ctx.win || ctx.win.isDestroyed()) return;
     const selection = String((params && params.selectionText) || '').trim();
     const template = [];
     if (selection) {
+      if (typeof getSearchEngine === 'function' && typeof searchUrl === 'function') {
+        const engine = getSearchEngine();
+        const query = selection.slice(0, 2000);
+        const label = engine && engine.label
+          ? `${engine.label}で「${formatSearchPreview(query)}」を検索`
+          : `「${formatSearchPreview(query)}」を検索`;
+        template.push({
+          label,
+          click: () => { createTab(ctx, searchUrl(query)); },
+        });
+      }
       template.push({
         label: `選択テキストを${translateLangLabel(getSettings().translateLang)}に翻訳`,
         click: () => { showSelectionTranslation(ctx, tab, selection); },
