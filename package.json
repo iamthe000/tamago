@@ -1,6 +1,6 @@
 {
   "name": "tamago",
-  "version": "0.2.32",
+  "version": "0.2.33",
   "description": "tamago - 縦タブのシンプルなElectronブラウザ",
   "author": {
     "name": "iamthe000",
@@ -55,7 +55,8 @@
     "chrome-extensions-host.js",
     "import-data.js",
     "reader.js",
-    "sidebar-overlay.js"
+    "sidebar-overlay.js",
+    "user-agent.js"
   ],
   "dependencies": {
     "electron-chrome-extensions": "^4.10.0",
@@ -102,7 +103,8 @@
       "chrome-extensions-host.js",
       "import-data.js",
       "reader.js",
-      "sidebar-overlay.js"
+      "sidebar-overlay.js",
+      "user-agent.js"
     ],
     "directories": {
       "buildResources": "build",
