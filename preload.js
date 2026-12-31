@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('browserAPI', {
   ready: () => ipcRenderer.send('ui:ready'),
   setPanelOpen: (open) => ipcRenderer.send('ui:panel', open),
   setSidebarCollapsed: (collapsed) => ipcRenderer.send('ui:sidebar-collapsed', collapsed),
+  setSidebarHover: (hover) => ipcRenderer.send('ui:sidebar-hover', Boolean(hover)),
+  cycleWorkspace: (delta) => ipcRenderer.send('workspace:cycle', Number(delta) || 1),
 
   // ウィンドウ操作（自前タイトルバー）
   minimizeWindow: () => ipcRenderer.send('window:minimize'),

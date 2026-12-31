@@ -71,6 +71,26 @@ if (process.platform === 'win32' && isTopFrame
 // SPA内遷移（YouTube等）でも追従するよう、DOM変化と定期確認の両方で見る。
 if (location.protocol === 'http:' || location.protocol === 'https:'
   || location.protocol === 'file:') {
+  let audioVolume = 1;
+  const applyAudioVolume = () => {
+    try {
+      for (const media of document.querySelectorAll('audio,video')) {
+        media.volume = audioVolume;
+      }
+    } catch { /* ページ破棄中 */ }
+  };
+  ipcRenderer.on('tab:audio-settings', (_event, state) => {
+    audioVolume = Math.max(0, Math.min(1, Number(state && state.volume) || 0));
+    applyAudioVolume();
+  });
+  const watchAudio = () => {
+    applyAudioVolume();
+    if (document.documentElement) {
+      new MutationObserver(applyAudioVolume).observe(document.documentElement, { childList: true, subtree: true });
+    }
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchAudio, { once: true });
+  else watchAudio();
   let lastVideoState = '';
   const reportVideoState = () => {
     try {

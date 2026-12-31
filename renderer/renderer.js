@@ -24,6 +24,10 @@ const DEFAULT_ICON =
   '<circle cx="12" cy="12" r="8.5"></circle>' +
   '<path d="M3.5 12h17M12 3.5c2.6 2.3 3.9 5.2 3.9 8.5s-1.3 6.2-3.9 8.5c-2.6-2.3-3.9-5.2-3.9-8.5S9.4 5.8 12 3.5z"></path></svg>';
 
+const SOUND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path d="M17 7c3 3 3 7 0 10"></path></svg>';
+const MUTE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path d="M17 9l4 6M21 9l-4 6"></path></svg>';
+const PIN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3h8l-1 6 3 3v2H6v-2l3-3-1-6z"></path><path d="M12 14v7"></path></svg>';
+
 const PANEL_TITLES = {
   bookmarks: 'ブックマーク',
   downloads: 'ダウンロード',
@@ -38,6 +42,8 @@ let dataState = { settings: {}, bookmarks: [], history: [], downloads: [], exten
 let openPanelName = null;
 let sidebarCollapsed = false;
 let incognito = false;
+let tabFilter = '';
+let lastTabState = null;
 
 // シークレットウィンドウでは卵がサングラスを掛け、背景が暗くなる（CSS側）
 api.onMode((mode) => {
@@ -191,15 +197,34 @@ function startTabDrag(event, tabId, el) {
 
 let knownTabIds = null; // 初回描画では弾ませず、後から増えたタブだけ弾ませる
 function renderTabs(state) {
+  lastTabState = state;
   // ドラッグ中に描き直すと掴んでいる要素が消えるので、終わるまで保留する
   if (tabDrag && tabDrag.active) {
     pendingTabState = state;
     return;
   }
   tabList.replaceChildren();
-  for (const tab of state.tabs) {
+  const query = tabFilter.toLowerCase();
+  const workspace = Number.isInteger(state.activeWorkspace) ? state.activeWorkspace : 0;
+  const workspaceButton = document.getElementById('workspace-cycle');
+  if (workspaceButton) workspaceButton.textContent = `W${workspace + 1}`;
+  const visibleTabs = state.tabs.filter((tab) => (tab.workspace || 0) === workspace && (!query
+    || `${tab.title} ${tab.url} ${tab.groupName}`.toLowerCase().includes(query)));
+  let lastGroupId = null;
+  for (const tab of visibleTabs) {
+    if (tab.groupId && tab.groupId !== lastGroupId) {
+      const header = document.createElement('button');
+      header.className = 'tab-group-header';
+      header.textContent = `${tab.groupCollapsed ? '▸' : '▾'} ${tab.groupName || 'グループ'}`;
+      header.title = 'クリックでグループを折りたたむ／展開';
+      header.addEventListener('click', () => api.tabContextAction(tab.id, 'group-toggle'));
+      tabList.appendChild(header);
+      lastGroupId = tab.groupId;
+    }
+    if (tab.groupId && tab.groupCollapsed) continue;
     const el = document.createElement('div');
     el.className = 'tab' + (tab.active ? ' active' : '') + (tab.sleeping ? ' sleeping' : '')
+      + (tab.pinned ? ' pinned' : '') + (tab.audible ? ' audible' : '') + (tab.muted ? ' muted' : '')
       + (knownTabIds && !knownTabIds.has(tab.id) ? ' tab-new' : '');
     el.title = tab.sleeping ? `${tab.title}（休止中）` : tab.title;
 
@@ -248,7 +273,19 @@ function renderTabs(state) {
       api.closeTab(tab.id);
     });
 
-    el.append(icon, title, close);
+    const audio = document.createElement('button');
+    audio.className = 'tab-audio';
+    audio.innerHTML = tab.muted ? MUTE_ICON : SOUND_ICON;
+    audio.title = tab.muted ? 'ミュートを解除' : 'このタブをミュート';
+    audio.addEventListener('click', (event) => {
+      event.stopPropagation();
+      api.tabContextAction(tab.id, 'mute');
+    });
+    const pin = document.createElement('span');
+    pin.className = 'tab-pin';
+    pin.innerHTML = PIN_ICON;
+    pin.hidden = !tab.pinned;
+    el.append(icon, title, audio, pin, close);
     el.dataset.tabId = String(tab.id);
     el.addEventListener('pointerdown', (event) => startTabDrag(event, tab.id, el));
     el.addEventListener('click', () => {
@@ -373,6 +410,15 @@ function setSidebarCollapsed(collapsed) {
   api.setSidebarCollapsed(collapsed);
 }
 sidebarToggle.addEventListener('click', () => setSidebarCollapsed(!sidebarCollapsed));
+
+// 格納中はタブバーへ入った間だけ一時展開する。明示的な格納状態は維持する。
+const sidebar = document.getElementById('sidebar');
+sidebar.addEventListener('pointerenter', () => {
+  if (sidebarCollapsed) api.setSidebarHover(true);
+});
+sidebar.addEventListener('pointerleave', () => {
+  if (sidebarCollapsed) api.setSidebarHover(false);
+});
 
 // 格納中は検索ピルを押すと展開してフォーカス
 document.getElementById('sidebar-search').addEventListener('click', () => {
@@ -1288,6 +1334,7 @@ api.onFindResult(({ active, total }) => {
 });
 
 document.getElementById('new-tab').addEventListener('click', () => api.createTab());
+document.getElementById('workspace-cycle').addEventListener('click', () => api.cycleWorkspace(1));
 document.getElementById('new-incognito').addEventListener('click', () => api.newIncognitoWindow());
 document.getElementById('home').addEventListener('click', () => api.home());
 document.getElementById('icon-pip').addEventListener('click', () => api.togglePip());
@@ -1462,6 +1509,14 @@ document.getElementById('sidebar-search').addEventListener('submit', (event) => 
   api.createTabWith(text);
   sidebarSearchInput.value = '';
   sidebarSearchInput.blur();
+});
+sidebarSearchInput.addEventListener('input', () => {
+  tabFilter = sidebarSearchInput.value.trim();
+  // 入力中はタブ検索として使い、Enter時だけ従来どおりWeb検索を開く。
+  const active = document.querySelector('.tab.active');
+  if (tabFilter && active) active.scrollIntoView({ block: 'nearest' });
+  // 最新stateは再送を待たず、現在のDOMを軽く絞り込むためUI側で再描画を要求する。
+  if (lastTabState) renderTabs(lastTabState);
 });
 
 // トップバーの小さい検索ピルはページ内検索

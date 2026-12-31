@@ -742,6 +742,14 @@ function sendState(ctx) {
     favicons: tab.favicons || [],
     loading: tab.loading,
     sleeping: Boolean(tab.sleeping),
+    pinned: Boolean(tab.pinned),
+    groupId: tab.groupId || '',
+    groupName: tab.groupName || '',
+    groupCollapsed: Boolean(tab.groupCollapsed),
+    workspace: Number.isInteger(tab.workspace) ? tab.workspace : 0,
+    muted: Boolean(tab.muted),
+    audible: Boolean(tab.audible),
+    volume: Number.isFinite(tab.volume) ? tab.volume : 1,
     active: tab.id === ctx.activeTabId,
   }));
   const active = ctx.tabs.get(ctx.activeTabId);
@@ -749,6 +757,7 @@ function sendState(ctx) {
   ctx.win.webContents.send('tabs:state', {
     tabs: list,
     activeId: ctx.activeTabId,
+    activeWorkspace: ctx.workspace || 0,
     canGoBack: canGoBack(wc),
     canGoForward: canGoForward(wc),
     loading: active ? active.loading : false,
@@ -760,6 +769,23 @@ function sendState(ctx) {
       ? 'busy'
       : (active && active.translated ? 'on' : 'off'),
   });
+}
+
+function applyTabAudio(tab) {
+  if (!tab || !tab.view) return;
+  const wc = tab.view.webContents;
+  try { wc.setAudioMuted(Boolean(tab.muted)); } catch { /* 古いElectronでは無視 */ }
+  try { wc.send('tab:audio-settings', { volume: tab.volume, muted: tab.muted }); } catch { /* 読み込み直後 */ }
+}
+
+function switchWorkspace(ctx, delta) {
+  const max = Math.max(0, ...[...ctx.tabs.values()].map((tab) => Number(tab.workspace) || 0));
+  const total = max + 1;
+  const next = (ctx.workspace || 0) + (Number(delta) || 0);
+  ctx.workspace = ((next % total) + total) % total;
+  const first = [...ctx.tabs.values()].find((tab) => (tab.workspace || 0) === ctx.workspace);
+  if (first) activateTab(ctx, first.id);
+  sendState(ctx);
 }
 
 
@@ -860,6 +886,13 @@ function writeSession(ctx) {
         // data URLはセッションを膨らませるので保存しない（復元時に取り直す）
         favicon: tab.favicon && !tab.favicon.startsWith('data:') ? tab.favicon : '',
         favicons: (tab.favicons || []).filter((u) => !u.startsWith('data:')),
+        muted: Boolean(tab.muted),
+        volume: Number.isFinite(tab.volume) ? tab.volume : 1,
+        pinned: Boolean(tab.pinned),
+        groupId: tab.groupId || '',
+        groupName: tab.groupName || '',
+        groupCollapsed: Boolean(tab.groupCollapsed),
+        workspace: Number.isInteger(tab.workspace) ? tab.workspace : 0,
       };
     }),
     activeIndex: Math.max(0, list.findIndex((tab) => tab.id === ctx.activeTabId)),
@@ -873,7 +906,7 @@ function writeSession(ctx) {
 function contentRect(ctx) {
   const [width, height] = ctx.win.getContentSize();
   let x = OUTER_MARGIN
-    + (ctx.sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : settings.sidebarWidth)
+    + (ctx.sidebarCollapsed && !ctx.sidebarHover ? SIDEBAR_COLLAPSED_WIDTH : settings.sidebarWidth)
     + PANEL_GAP;
   if (ctx.sidePanelOpen) x += SIDE_PANEL_WIDTH + PANEL_GAP;
   x += PANEL_BORDER_INSET;
@@ -1173,6 +1206,16 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
     sendState(ctx);
     saveSession(ctx);
   });
+  wc.on('media-started-playing', () => {
+    if (!alive()) return;
+    tab.audible = true;
+    sendState(ctx);
+  });
+  wc.on('media-paused', () => {
+    if (!alive()) return;
+    tab.audible = false;
+    sendState(ctx);
+  });
   wc.on('page-favicon-updated', (_event, favicons) => {
     if (!alive()) return;
     // 候補が空でも /favicon.ico フォールバックは残す
@@ -1215,6 +1258,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
     // SPA内遷移では動画が残ることがあるのでリセットしない
     tab.hasVideo = false;
     tab.pipActive = false;
+    tab.audible = false;
     tab.translated = false;
     tab.translating = false;
     onNavigate(event, targetUrl);
@@ -1306,6 +1350,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
       tab.zoomApplied = true;
       wc.setZoomFactor(tab.zoomFactor || settings.defaultZoom);
     }
+    applyTabAudio(tab);
   });
   wc.on('render-process-gone', (_event, details) => {
     if (!alive()) return;
@@ -1455,7 +1500,11 @@ function activateTab(ctx, id) {
   saveSession(ctx);
 }
 
-function createTab(ctx, url, { activate = true, lazy = false, title = '', favicon = '', favicons = null } = {}) {
+function createTab(ctx, url, {
+  activate = true, lazy = false, title = '', favicon = '', favicons = null,
+  muted = false, volume = 1, pinned = false, groupId = '', groupName = '', groupCollapsed = false,
+  workspace = null,
+} = {}) {
   const id = nextTabId++;
   const target = url || startPageUrl(ctx);
   const tab = {
@@ -1474,6 +1523,14 @@ function createTab(ctx, url, { activate = true, lazy = false, title = '', favico
     lastHistoryUrl: '',
     internalRetryCount: 0,
     zoomFactor: null, // 手動ズーム倍率（nullは既定ズーム）
+    muted: Boolean(muted),
+    audible: false,
+    volume: Math.max(0, Math.min(1, Number(volume) || 0)),
+    pinned: Boolean(pinned),
+    groupId: String(groupId || ''),
+    groupName: String(groupName || ''),
+    groupCollapsed: Boolean(groupCollapsed),
+    workspace: Math.max(0, Math.round(Number(workspace === null ? ctx.workspace : workspace) || 0)),
     hasVideo: false, // PiPボタンを出すかどうか（preloadが報告）
     pipActive: false,
     translated: false, // 内蔵翻訳で訳文表示中か
@@ -1572,6 +1629,60 @@ function reorderTab(ctx, id, toIndex) {
   const [moved] = tabs.splice(fromIndex, 1);
   tabs.splice(target, 0, moved);
   ctx.tabs = new Map(tabs.map((tab) => [tab.id, tab]));
+  sendState(ctx);
+  saveSession(ctx);
+}
+
+function setTabMuted(ctx, tab, muted) {
+  tab.muted = Boolean(muted);
+  applyTabAudio(tab);
+  sendState(ctx);
+  saveSession(ctx);
+}
+
+function setTabVolume(ctx, tab, volume) {
+  tab.volume = Math.max(0, Math.min(1, Number(volume) || 0));
+  if (tab.volume === 0) tab.muted = true;
+  applyTabAudio(tab);
+  sendState(ctx);
+  saveSession(ctx);
+}
+
+function toggleTabPinned(ctx, tab) {
+  tab.pinned = !tab.pinned;
+  const tabs = [...ctx.tabs.values()].filter((item) => item !== tab);
+  const pinnedCount = tabs.filter((item) => item.pinned).length;
+  tabs.splice(tab.pinned ? pinnedCount : pinnedCount, 0, tab);
+  ctx.tabs = new Map(tabs.map((item) => [item.id, item]));
+  sendState(ctx);
+  saveSession(ctx);
+}
+
+function groupTab(ctx, tab, name = '') {
+  if (!tab.groupId) {
+    tab.groupId = `group-${Date.now()}-${tab.id}`;
+    tab.groupName = String(name || 'グループ').slice(0, 40);
+  } else if (name) {
+    tab.groupName = String(name).slice(0, 40);
+  }
+  sendState(ctx);
+  saveSession(ctx);
+}
+
+function ungroupTab(ctx, tab) {
+  tab.groupId = '';
+  tab.groupName = '';
+  tab.groupCollapsed = false;
+  sendState(ctx);
+  saveSession(ctx);
+}
+
+function toggleTabGroup(ctx, tab) {
+  if (!tab.groupId) return;
+  const collapsed = !tab.groupCollapsed;
+  for (const item of ctx.tabs.values()) {
+    if (item.groupId === tab.groupId) item.groupCollapsed = collapsed;
+  }
   sendState(ctx);
   saveSession(ctx);
 }
@@ -1776,6 +1887,9 @@ function attachShortcuts(ctx, wc) {
     } else if (input.control && key === 'tab') {
       event.preventDefault();
       cycleTab(ctx, input.shift ? -1 : 1);
+    } else if (mod && input.shift && (key === 'pageup' || key === 'pagedown')) {
+      event.preventDefault();
+      switchWorkspace(ctx, key === 'pageup' ? -1 : 1);
     } else if (mod && /^[1-9]$/.test(key)) {
       event.preventDefault();
       const ids = [...ctx.tabs.keys()];
@@ -2384,8 +2498,16 @@ function restoreTabs(ctx) {
       favicons: Array.isArray(savedTab.favicons)
         ? savedTab.favicons.filter((u) => typeof u === 'string').slice(0, 12)
         : null,
+      muted: Boolean(savedTab.muted),
+      volume: savedTab.volume,
+      pinned: Boolean(savedTab.pinned),
+      groupId: savedTab.groupId,
+      groupName: savedTab.groupName,
+      groupCollapsed: Boolean(savedTab.groupCollapsed),
+      workspace: savedTab.workspace,
     },
   ));
+  ctx.workspace = created[activeIndex].workspace || 0;
   activateTab(ctx, created[activeIndex].id);
 }
 
@@ -2434,8 +2556,10 @@ function createWindowInner({ incognito = false, restore = false, initialUrls = [
     isPrimary: restore && !incognito,
     tabs: new Map(),
     activeTabId: null,
+    workspace: 0,
     sidePanelOpen: false,
     sidebarCollapsed: false,
+    sidebarHover: false,
     tabMenuView: null, // タブ右クリックメニューの透明オーバーレイ
     tabMenuTargetId: null,
     addressSuggestView: null, // アドレスバー補完の透明オーバーレイ
@@ -2926,6 +3050,42 @@ async function tabContextAction(ctx, id, action) {
       if (otherId !== id) closeTab(ctx, otherId);
     }
     if (ctx.tabs.has(id)) activateTab(ctx, id);
+  } else if (action === 'close-left' || action === 'close-right') {
+    const ids = [...ctx.tabs.keys()];
+    const index = ids.indexOf(id);
+    const targets = action === 'close-left' ? ids.slice(0, index) : ids.slice(index + 1);
+    for (const otherId of targets) closeTab(ctx, otherId);
+  } else if (action === 'duplicate') {
+    createTab(ctx, tab.errorUrl || tab.pendingUrl || tab.url, {
+      title: tab.title, favicon: tab.favicon, favicons: tab.favicons,
+      muted: tab.muted, volume: tab.volume,
+    });
+  } else if (action === 'mute') {
+    setTabMuted(ctx, tab, !tab.muted);
+  } else if (action.startsWith('volume:')) {
+    setTabVolume(ctx, tab, Number(action.slice(7)) / 100);
+  } else if (action === 'pin') {
+    toggleTabPinned(ctx, tab);
+  } else if (action.startsWith('group-new')) {
+    const name = action.includes(':') ? action.slice(action.indexOf(':') + 1) : 'グループ';
+    groupTab(ctx, tab, name);
+  } else if (action === 'group-join-active') {
+    const active = ctx.tabs.get(ctx.activeTabId);
+    if (active && active.groupId) {
+      tab.groupId = active.groupId;
+      tab.groupName = active.groupName;
+      tab.groupCollapsed = false;
+      sendState(ctx);
+      saveSession(ctx);
+    }
+  } else if (action === 'group-remove') {
+    ungroupTab(ctx, tab);
+  } else if (action === 'group-toggle') {
+    toggleTabGroup(ctx, tab);
+  } else if (action === 'workspace-next') {
+    tab.workspace = (tab.workspace || 0) + 1;
+    switchWorkspace(ctx, tab.workspace - (ctx.workspace || 0));
+    saveSession(ctx);
   } else if (action === 'devtools') {
     toggleDevTools(ctx, tab);
   } else if (action === 'copy-url') {
@@ -2975,6 +3135,18 @@ ipcMain.on('ui:sidebar-collapsed', (event, collapsed) => withCtx(event, (ctx) =>
   ctx.sidebarCollapsed = Boolean(collapsed);
   layout(ctx);
 }));
+ipcMain.on('ui:sidebar-hover', (event, hover) => withCtx(event, (ctx) => {
+  ctx.sidebarHover = Boolean(hover);
+  layout(ctx);
+}));
+ipcMain.on('workspace:cycle', (event, delta) => withCtx(event, (ctx) => switchWorkspace(ctx, delta)));
+
+ipcMain.on('tab:audio-muted', (event, muted) => {
+  for (const ctx of windows) {
+    const tab = [...ctx.tabs.values()].find((t) => t.view && t.view.webContents === event.sender);
+    if (tab) { setTabMuted(ctx, tab, muted); return; }
+  }
+});
 
 ipcMain.on('window:minimize', (event) => withCtx(event, (ctx) => ctx.win.minimize()));
 ipcMain.on('window:toggle-maximize', (event) => withCtx(event, (ctx) => toggleMaximize(ctx)));
