@@ -1,5 +1,9 @@
 # tamago
 
+## 0.2.36
+
+- 0.2.35のVMP署名済みビルド（Prime Video等のDRM動画対応）を自動アップデートで配るためのバージョン更新。機能の変更はない
+
 ## 0.2.35
 
 - ElectronをcastLabs版（Electron for Content Security、Widevine CDM同梱）に切り替え、Prime Video等のDRM動画を再生できる形にした。castLabs版の最新安定が45.5.0+wvcusのため、Electronは45.8.3から45.5.0+wvcusになる。起動時にWidevine CDMを読み込む（初回はダウンロードが走る）。本番用VMP署名にはcastLabs EVSの無料アカウントが必要で、未署名のビルドではDRM動画は再生できない（手順はRELEASE.md）。User-Agentはtamagoのまま
