@@ -6,6 +6,7 @@ const {
   sidebarOverlayEligible,
   sidebarLayoutWidth,
   sidebarOverlayBounds,
+  SIDEBAR_OVERLAY_HOLDING_SCRIPT,
 } = require('../sidebar-overlay');
 
 test('オーバーレイは起動時折りたたみオン＋折りたたみ中の一時展開だけ', () => {
@@ -58,4 +59,26 @@ test('オーバーレイ矩形はサイドバー位置＋影の分だけ広い',
   });
   assert.equal(narrow.width, 186);
   assert.equal(narrow.height, 246);
+});
+
+test('オーバーレイを閉じないのは検索入力中だけで、ボタンのフォーカス残りでは閉じる', () => {
+  const run = (activeElement) => {
+    const document = {
+      activeElement,
+      body: { tagName: 'BODY' },
+      getElementById: () => ({ contains: (el) => el && el.inSidebar }),
+    };
+    // eslint-disable-next-line no-new-func
+    return new Function('document', `return ${SIDEBAR_OVERLAY_HOLDING_SCRIPT}`)(document);
+  };
+  // 検索入力中は保持
+  assert.equal(run({ tagName: 'INPUT', inSidebar: true }), true);
+  assert.equal(run({ tagName: 'TEXTAREA', inSidebar: true }), true);
+  assert.equal(run({ tagName: 'DIV', isContentEditable: true, inSidebar: true }), true);
+  // 明示展開ボタンを押した後に残るフォーカスでは保持しない
+  // （保持すると明示展開→格納の後に自動で折りたたまれなくなる）
+  assert.equal(run({ tagName: 'BUTTON', inSidebar: true }), false);
+  // サイドバー外の入力・フォーカス無しは保持しない
+  assert.equal(run({ tagName: 'INPUT', inSidebar: false }), false);
+  assert.equal(run(null), false);
 });

@@ -461,8 +461,10 @@ sidebar.addEventListener('pointerenter', () => {
 });
 sidebar.addEventListener('pointerleave', () => {
   if (isSidebarOverlay) {
-    // 検索入力中・タブメニュー表示中はポインターが離れても閉じない
-    if (sidebar.contains(document.activeElement)) return;
+    // 検索入力中・タブメニュー表示中はポインターが離れても閉じない。
+    // 展開ボタン等に残ったフォーカスは保持扱いにしない（明示展開→格納の
+    // 後も自動で折りたたまれるように）
+    if (document.activeElement === sidebarSearchInput) return;
     if (tabMenuTargetId !== null) return;
     api.setSidebarHover(false);
     return;

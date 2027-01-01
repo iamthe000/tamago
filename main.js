@@ -24,6 +24,7 @@ const {
   sidebarOverlayEligible,
   sidebarLayoutWidth,
   sidebarOverlayBounds,
+  SIDEBAR_OVERLAY_HOLDING_SCRIPT,
 } = require('./sidebar-overlay');
 const {
   boundsEqual,
@@ -3365,8 +3366,7 @@ function startSidebarOverlayWatch(ctx) {
     if (view && !view.webContents.isDestroyed()) {
       try {
         const holding = await view.webContents.executeJavaScript(
-          "Boolean(document.getElementById('sidebar')?.contains(document.activeElement)"
-          + " && document.activeElement !== document.body)",
+          SIDEBAR_OVERLAY_HOLDING_SCRIPT,
         );
         if (holding) return;
       } catch { /* 確認できなければ閉じる側に倒す */ }
