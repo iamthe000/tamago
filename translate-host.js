@@ -289,6 +289,14 @@ function createTranslateHost(deps) {
         template.push(...passwordItems);
       }
     }
+    // スクリーンショット／PDF保存（表示中ページ。シークレットでも使える）
+    if (typeof deps.captureMenuItems === 'function') {
+      const captureItems = deps.captureMenuItems(ctx, tab);
+      if (captureItems.length > 0) {
+        if (template.length > 0) template.push({ type: 'separator' });
+        template.push(...captureItems);
+      }
+    }
     // chrome.contextMenus で拡張が登録した項目も足す
     if (typeof deps.chromeContextMenuItems === 'function') {
       const extItems = deps.chromeContextMenuItems(ctx, tab, params);
