@@ -15,4 +15,20 @@ function stableUserAgent(ua) {
     .trim();
 }
 
-module.exports = { stableUserAgent };
+// Prime Video（Amazon）は対応ブラウザ一覧に無いUAだと、Widevineの
+// ライセンス取得（GetWidevineLicense）を403で弾くことがある。
+// tamago表記は通常維持し、Amazon系ドメインでだけ外して
+// Chrome互換のUAとして見せる。Chromeのバージョンは実エンジン由来の
+// メジャー番号のまま（実態と食い違うUAはDRM判定で不利になるため）。
+const AMAZON_HOST = /(^|\.)amazon\.(com|co\.jp|co\.uk|de|fr|it|es|ca|com\.au|in|com\.br|com\.mx|nl|se|pl|sg|ae|sa|eg|com\.tr)$|(^|\.)primevideo\.com$/i;
+
+function userAgentForUrl(ua, url) {
+  const stable = stableUserAgent(ua);
+  if (typeof stable !== 'string' || !stable) return stable;
+  let host = '';
+  try { host = new URL(url).hostname; } catch { return stable; }
+  if (!AMAZON_HOST.test(host)) return stable;
+  return stable.replace(/\s*tamago\b/g, '').replace(/\s{2,}/g, ' ').trim();
+}
+
+module.exports = { stableUserAgent, userAgentForUrl };

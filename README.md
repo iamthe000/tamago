@@ -1,5 +1,9 @@
 # tamago
 
+## 0.2.37
+
+- Prime VideoでWidevineライセンス取得が403になる問題への対策。Amazon系ドメイン（amazon.* / primevideo.com）でだけUser-Agentからtamago表記を外し、Chrome互換のUAでアクセスする（それ以外のサイトでは従来どおりtamago表記を維持）。あわせて、ビルド時のVMP署名をstreaming署名と明示し、署名後にverify-pkgと署名ファイル（.sig）の存在を検証して、署名が効いていないビルドを出さないようにした
+
 ## 0.2.36
 
 - 0.2.35のVMP署名済みビルド（Prime Video等のDRM動画対応）を自動アップデートで配るためのバージョン更新。機能の変更はない

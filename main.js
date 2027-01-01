@@ -16,7 +16,7 @@ const { sanitizeExtensionEntries } = require('./extensions');
 const { sanitizeTranslateLang } = require('./translate');
 const { createCrashReporter } = require('./crash-reporter');
 const { normalizeVolume } = require('./audio-volume');
-const { stableUserAgent } = require('./user-agent');
+const { stableUserAgent, userAgentForUrl } = require('./user-agent');
 const { webstoreDetailId } = require('./webstore');
 const { parseBookmarksHtml, parsePasswordsCsv } = require('./import-data');
 const { READER_EXTRACT_SOURCE, readerIsDark } = require('./reader');
@@ -1216,8 +1216,18 @@ function isInternalUrl(url) {
 // ---------- タブ ----------
 // loadURL は失敗時に reject する。握り潰さず診断ログに残す
 // （再読み込み等の自己回復は did-fail-load 側で行う）。
+// 遷移先に応じてタブのUAを切り替える（Amazon系だけtamago表記を外す。
+// user-agent.js参照）。基準はセッションのUA（tamago表記あり）。
+function applyUserAgentForUrl(wc, url) {
+  try {
+    const ua = userAgentForUrl(wc.session.getUserAgent(), url);
+    if (ua && wc.getUserAgent() !== ua) wc.setUserAgent(ua);
+  } catch { /* UAを変えられなくても通常動作は続ける */ }
+}
+
 function safeLoad(ctx, tab, url) {
   if (!tab || !tab.view || !url) return;
+  applyUserAgentForUrl(tab.view.webContents, url);
   tab.loading = true;
   // 遷移世代。遅れて来た失敗イベントや自動再試行が、
   // ユーザーが移動した後の画面を巻き戻さないために使う。
@@ -1295,6 +1305,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   });
 
   wc.on('will-navigate', (event, targetUrl) => {
+    applyUserAgentForUrl(wc, targetUrl);
     // 外部サイトから tamago:// へ遷移させない
     // （アドレスバー入力や内部ページ内のリンクは通る）
     if (isTamagoUrl(targetUrl) && /^https?:/i.test(wc.getURL())) {
