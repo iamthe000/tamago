@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, screen, dialog, protocol, clipboard, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, screen, dialog, protocol, clipboard, safeStorage, components } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -1243,6 +1243,8 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Widevine CDM（DRM動画再生）に必要
+      plugins: true,
       // シークレットはメモリ上だけのパーティション（persist: を付けない）。
       // Cookie・キャッシュ・localStorage が通常側と分離され、閉じたら消える。
       ...(ctx.partition ? { partition: ctx.partition } : {}),
@@ -4507,8 +4509,28 @@ app.on('second-instance', (_event, argv) => {
   }
 });
 
+// castLabs版Electron（Electron for Content Security）のWidevine CDMを
+// 読み込む。Prime Video等のDRM動画はCDMが無いと再生できない。
+// 公式Electronには components API が無いので、その場合は何もしない。
+// 初回はCDMのダウンロードが走るため、待ち時間に上限を付けて
+// オフライン等で起動が止まらないようにする（次回起動で再試行される）。
+async function ensureWidevineCdm() {
+  if (!components || typeof components.whenReady !== 'function') return;
+  try {
+    await Promise.race([
+      components.whenReady(),
+      new Promise((resolve) => { setTimeout(resolve, 30000); }),
+    ]);
+    const status = typeof components.status === 'function' ? components.status() : null;
+    diag(`widevine components ready: ${JSON.stringify(status)}`);
+  } catch (err) {
+    diag(`widevine components failed: ${err && err.message ? err.message : err}`);
+  }
+}
+
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
+  await ensureWidevineCdm();
   configureWebAuthnIfAvailable();
   loadData();
   crashReporterHost = createCrashReporter({ app, getSettings: () => settings, diag });
