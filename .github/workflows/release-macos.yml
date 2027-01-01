@@ -23,14 +23,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Ensure Electron binary
-        run: node node_modules/electron/install.js
-      - name: Install castlabs-evs
-        run: pip install castlabs-evs
       - run: npx electron-builder --mac dmg zip --publish never
-        env:
-          EVS_ACCOUNT_NAME: ${{ secrets.EVS_ACCOUNT_NAME }}
-          EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag }}
