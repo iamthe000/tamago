@@ -1,5 +1,9 @@
 # tamago
 
+## 0.2.38
+
+- DRM対応を試したが、Prime Video側でWidevineライセンス取得が403で弾かれて再生できなかったため、castLabs版Electronへの切り替えを元に戻し、公式Electron（^45.8.3）に戻した。Amazon系ドメインだけUser-Agentからtamago表記を外す対策も外し、User-Agentは全サイトでtamago表記のまま。Prime Video等のDRM動画は再生できない
+
 ## 0.2.37
 
 - Prime VideoでWidevineライセンス取得が403になる問題への対策。Amazon系ドメイン（amazon.* / primevideo.com）でだけUser-Agentからtamago表記を外し、Chrome互換のUAでアクセスする（それ以外のサイトでは従来どおりtamago表記を維持）。あわせて、ビルド時のVMP署名をstreaming署名と明示し、署名後にverify-pkgと署名ファイル（.sig）の存在を検証して、署名が効いていないビルドを出さないようにした
@@ -394,12 +398,9 @@ https（またはlocalhost）のオリジンに限って許可している。
 現在の環境での対応状況は `tamago://about` に表示する。動作確認用の
 テストページ（webauthn.io）へのリンクもそこにある。
 
-ElectronはcastLabs版（Electron for Content Security）で、バージョンは現在
-`github:castlabs/electron-releases#v45.5.0+wvcus`。Prime Video等のDRM動画に
-必要なWidevine CDMを同梱するための切り替えで、公式Electronより少し古い
-バージョンになることがある。更新するときはcastLabs版のリリースを確認し、
-メジャーバージョンを跨ぐ場合は互換性確認（破壊的変更の洗い出しと各OSでの
-実機確認）を行う。VMP署名の手順はRELEASE.mdを参照。
+Electronは公式版（`^45.8.3`）。Widevine CDMが同梱されていないため、
+Prime Video等のDRM動画は再生できない。castLabs版への切り替えも試したが、
+Prime Video側でライセンス取得が403で弾かれたため元に戻した（0.2.38）。
 
 ## 構成
 

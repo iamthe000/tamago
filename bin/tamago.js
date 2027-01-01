@@ -35,25 +35,17 @@ function electronDir() {
   }
 }
 
-// package.json の devDependencies から、使う Electron のバージョンを読む。
-// castLabs版（Widevine CDM同梱）を使うため、
-// "github:castlabs/electron-releases#v45.5.0+wvcus" のような指定から
-// "45.5.0+wvcus" を取り出す。
+// package.json の devDependencies から、使う Electron のバージョンを読む
 function electronVersion() {
   try {
     const pkg = require(path.join(appPath, 'package.json'));
     const range = (pkg.devDependencies && pkg.devDependencies.electron)
       || (pkg.dependencies && pkg.dependencies.electron) || '';
-    const match = String(range).match(/\d+\.\d+\.\d+(?:\+[0-9A-Za-z.-]+)?/);
+    const match = String(range).match(/\d+\.\d+\.\d+/);
     return match ? match[0] : null;
   } catch {
     return null;
   }
-}
-
-// Electron本体の配布元。castLabs版は公式Electronのリリースには無い。
-function electronReleaseBase(version) {
-  return `https://github.com/castlabs/electron-releases/releases/download/v${version}`;
 }
 
 function electronZipName(version, platform = process.platform, arch = process.arch) {
@@ -113,23 +105,24 @@ function extractZip(zipPath, distDir) {
 
 async function downloadAndExtract(dir) {
   const { version } = require(path.join(dir, 'package.json'));
-  // castLabs版は @electron/get の既定配布元（公式Electron）に無いため、
-  // castLabsのリリースzipを直接取得してチェックサム検証する。
-  const zipName = electronZipName(
+  let checksums;
+  try {
+    checksums = require(path.join(dir, 'checksums.json'));
+  } catch {
+    checksums = undefined;
+  }
+  const getPath = require.resolve('@electron/get', { paths: [dir, appPath] });
+  const { downloadArtifact } = require(getPath);
+  const zipPath = await downloadArtifact({
     version,
-    process.env.npm_config_platform || process.platform,
-    process.env.npm_config_arch || process.arch,
-  );
-  const zip = await downloadVerifiedElectronZip(version, zipName);
-  const zipPath = path.join(dir, zipName);
-  fs.writeFileSync(zipPath, zip);
+    artifactName: 'electron',
+    platform: process.env.npm_config_platform || process.platform,
+    arch: process.env.npm_config_arch || process.arch,
+    checksums,
+  });
 
   const distDir = path.join(dir, 'dist');
-  try {
-    extractZip(zipPath, distDir);
-  } finally {
-    fs.rmSync(zipPath, { force: true });
-  }
+  extractZip(zipPath, distDir);
 
   // electron の install.js と同じ後始末
   const dtsInDist = path.join(distDir, 'electron.d.ts');
@@ -179,27 +172,13 @@ function parseShasums(text, fileName) {
   return null;
 }
 
-// castLabs版Electronの配布zipを取得し、SHASUMS256.txtで検証して返す。
-async function downloadVerifiedElectronZip(version, zipName) {
-  const base = electronReleaseBase(version);
-  const [zip, shasums] = await Promise.all([
-    httpsGet(`${base}/${zipName}`),
-    httpsGet(`${base}/SHASUMS256.txt`),
-  ]);
-  const expected = parseShasums(shasums.toString('utf8'), zipName);
-  const actual = crypto.createHash('sha256').update(zip).digest('hex');
-  if (!expected || expected !== actual) {
-    throw new Error('Electron 本体のチェックサムが一致しませんでした');
-  }
-  return zip;
-}
-
-// electron パッケージが無いnpm版向け: castLabs版配布zipを取得・検証・展開する。
+// electron パッケージが無いnpm版向け: 公式配布zipを取得・検証・展開する。
 // 展開先はアプリ直下の .electron、書けなければキャッシュフォルダ。
 async function downloadElectronStandalone() {
   const version = electronVersion();
   if (!version) throw new Error('Electron のバージョンが分かりませんでした');
   const zipName = electronZipName(version);
+  const base = `https://github.com/electron/electron/releases/download/v${version}`;
 
   let root = path.join(appPath, '.electron', version);
   try {
@@ -213,7 +192,15 @@ async function downloadElectronStandalone() {
   if (fs.existsSync(binary)) return binary;
 
   console.error('tamago: Electron 本体が見つからないので、ダウンロードしています…');
-  const zip = await downloadVerifiedElectronZip(version, zipName);
+  const [zip, shasums] = await Promise.all([
+    httpsGet(`${base}/${zipName}`),
+    httpsGet(`${base}/SHASUMS256.txt`),
+  ]);
+  const expected = parseShasums(shasums.toString('utf8'), zipName);
+  const actual = crypto.createHash('sha256').update(zip).digest('hex');
+  if (!expected || expected !== actual) {
+    throw new Error('Electron 本体のチェックサムが一致しませんでした');
+  }
   const zipPath = path.join(root, zipName);
   fs.writeFileSync(zipPath, zip);
   try {
@@ -296,4 +283,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { ensureElectronBinary, findElectronBinary, platformPath, electronVersion, electronZipName, electronReleaseBase, parseShasums };
+module.exports = { ensureElectronBinary, findElectronBinary, platformPath, electronVersion, electronZipName, parseShasums };
