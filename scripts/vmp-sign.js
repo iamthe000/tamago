@@ -8,6 +8,7 @@
 // 未設定の場合は開発用署名のまま素通りする（DRM動画は再生できない）。
 // LinuxにはVMPが無いため対象外。
 const { spawnSync } = require('child_process');
+const fs = require('fs');
 
 function pythonCommand() {
   for (const cmd of ['python3', 'python']) {
@@ -34,15 +35,18 @@ module.exports = async function vmpSign(context) {
     throw new Error('VMP署名にはPython 3が必要です（castlabs-evs）');
   }
 
-  const result = spawnSync(
+  const runEvs = (args) => spawnSync(
     python,
-    ['-m', 'castlabs_evs.vmp', '--no-ask', 'sign-pkg', context.appOutDir],
+    ['-m', 'castlabs_evs.vmp', '--no-ask', ...args, context.appOutDir],
     {
       stdio: 'inherit',
       windowsHide: true,
       env: { ...process.env, EVS_NO_ASK: '1' },
     },
   );
+  // sign-pkg の既定は streaming 署名。明示しておく
+  // （persistent はオフライン再生用で、現行CDMでは非対応）。
+  const result = runEvs(['sign-pkg', '--streaming']);
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(
@@ -51,5 +55,18 @@ module.exports = async function vmpSign(context) {
       + 'EVSアカウントの認証が切れていないか確認してください',
     );
   }
-  console.log('[tamago] VMP署名が完了しました');
+  // 署名が本当に効いているか検証し、.sig サイドカーが
+  // パッケージ内に残っていることも確認する（無いとCDMが
+  // PLATFORM_UNVERIFIED になり、ライセンスが403で弾かれる）。
+  const verify = runEvs(['verify-pkg', '--streaming']);
+  if (verify.error) throw verify.error;
+  if (verify.status !== 0) {
+    throw new Error(`VMP署名の検証に失敗しました（終了コード ${verify.status}）`);
+  }
+  const sigFiles = fs.readdirSync(context.appOutDir)
+    .filter((name) => name.endsWith('.sig'));
+  if (platform === 'win32' && sigFiles.length === 0) {
+    throw new Error('VMP署名ファイル（.sig）がパッケージ内にありません');
+  }
+  console.log(`[tamago] VMP署名が完了しました（署名ファイル: ${sigFiles.join(', ') || 'なし'}）`);
 };
