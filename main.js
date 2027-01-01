@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, screen, dialog, protocol, clipboard, safeStorage, components } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, Menu, shell, session, screen, dialog, protocol, clipboard, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -16,7 +16,7 @@ const { sanitizeExtensionEntries } = require('./extensions');
 const { sanitizeTranslateLang } = require('./translate');
 const { createCrashReporter } = require('./crash-reporter');
 const { normalizeVolume } = require('./audio-volume');
-const { stableUserAgent, userAgentForUrl } = require('./user-agent');
+const { stableUserAgent } = require('./user-agent');
 const { webstoreDetailId } = require('./webstore');
 const { parseBookmarksHtml, parsePasswordsCsv } = require('./import-data');
 const { READER_EXTRACT_SOURCE, readerIsDark } = require('./reader');
@@ -1216,18 +1216,8 @@ function isInternalUrl(url) {
 // ---------- タブ ----------
 // loadURL は失敗時に reject する。握り潰さず診断ログに残す
 // （再読み込み等の自己回復は did-fail-load 側で行う）。
-// 遷移先に応じてタブのUAを切り替える（Amazon系だけtamago表記を外す。
-// user-agent.js参照）。基準はセッションのUA（tamago表記あり）。
-function applyUserAgentForUrl(wc, url) {
-  try {
-    const ua = userAgentForUrl(wc.session.getUserAgent(), url);
-    if (ua && wc.getUserAgent() !== ua) wc.setUserAgent(ua);
-  } catch { /* UAを変えられなくても通常動作は続ける */ }
-}
-
 function safeLoad(ctx, tab, url) {
   if (!tab || !tab.view || !url) return;
-  applyUserAgentForUrl(tab.view.webContents, url);
   tab.loading = true;
   // 遷移世代。遅れて来た失敗イベントや自動再試行が、
   // ユーザーが移動した後の画面を巻き戻さないために使う。
@@ -1253,8 +1243,6 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // Widevine CDM（DRM動画再生）に必要
-      plugins: true,
       // シークレットはメモリ上だけのパーティション（persist: を付けない）。
       // Cookie・キャッシュ・localStorage が通常側と分離され、閉じたら消える。
       ...(ctx.partition ? { partition: ctx.partition } : {}),
@@ -1305,7 +1293,6 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   });
 
   wc.on('will-navigate', (event, targetUrl) => {
-    applyUserAgentForUrl(wc, targetUrl);
     // 外部サイトから tamago:// へ遷移させない
     // （アドレスバー入力や内部ページ内のリンクは通る）
     if (isTamagoUrl(targetUrl) && /^https?:/i.test(wc.getURL())) {
@@ -4520,28 +4507,8 @@ app.on('second-instance', (_event, argv) => {
   }
 });
 
-// castLabs版Electron（Electron for Content Security）のWidevine CDMを
-// 読み込む。Prime Video等のDRM動画はCDMが無いと再生できない。
-// 公式Electronには components API が無いので、その場合は何もしない。
-// 初回はCDMのダウンロードが走るため、待ち時間に上限を付けて
-// オフライン等で起動が止まらないようにする（次回起動で再試行される）。
-async function ensureWidevineCdm() {
-  if (!components || typeof components.whenReady !== 'function') return;
-  try {
-    await Promise.race([
-      components.whenReady(),
-      new Promise((resolve) => { setTimeout(resolve, 30000); }),
-    ]);
-    const status = typeof components.status === 'function' ? components.status() : null;
-    diag(`widevine components ready: ${JSON.stringify(status)}`);
-  } catch (err) {
-    diag(`widevine components failed: ${err && err.message ? err.message : err}`);
-  }
-}
-
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
-  await ensureWidevineCdm();
   configureWebAuthnIfAvailable();
   loadData();
   crashReporterHost = createCrashReporter({ app, getSettings: () => settings, diag });

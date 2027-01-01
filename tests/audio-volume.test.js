@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { normalizeVolume } = require('../audio-volume');
-const { electronVersion, electronZipName, electronReleaseBase, parseShasums } = require('../bin/tamago');
+const { electronVersion, electronZipName, parseShasums } = require('../bin/tamago');
 
 test('音量の未指定・不正値は既定の1になる', () => {
   assert.equal(normalizeVolume(undefined), 1);
@@ -19,16 +19,8 @@ test('音量の明示的な0は0のまま、範囲外は丸める', () => {
 });
 
 test('bin: Electronバージョンとzip名', () => {
-  // castLabs版（Widevine CDM同梱）の +wvcus 付きバージョン
-  assert.match(electronVersion(), /^\d+\.\d+\.\d+\+wvcus$/);
-  assert.equal(
-    electronZipName('45.5.0+wvcus', 'win32', 'x64'),
-    'electron-v45.5.0+wvcus-win32-x64.zip',
-  );
-  assert.equal(
-    electronReleaseBase('45.5.0+wvcus'),
-    'https://github.com/castlabs/electron-releases/releases/download/v45.5.0+wvcus',
-  );
+  assert.match(electronVersion(), /^\d+\.\d+\.\d+$/);
+  assert.equal(electronZipName('45.8.3', 'win32', 'x64'), 'electron-v45.8.3-win32-x64.zip');
 });
 
 test('bin: SHASUMS256.txt の解析', () => {
