@@ -40,8 +40,19 @@ function sidebarOverlayBounds({
   };
 }
 
+// オーバーレイ側で「検索入力中なので閉じない」状態かを調べる式。
+// 編集可能な要素にフォーカスがあるときだけ保持する。展開ボタン等の
+// ボタンに残ったフォーカスまで保持扱いにすると、明示展開→格納の後に
+// ボタンのフォーカスが残り続け、自動で折りたたまれなくなる。
+const SIDEBAR_OVERLAY_HOLDING_SCRIPT = '(() => {'
+  + ' const el = document.activeElement;'
+  + " return Boolean(el && document.getElementById('sidebar')?.contains(el)"
+  + " && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable));"
+  + ' })()';
+
 module.exports = {
   sidebarOverlayEligible,
   sidebarLayoutWidth,
   sidebarOverlayBounds,
+  SIDEBAR_OVERLAY_HOLDING_SCRIPT,
 };
