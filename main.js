@@ -20,6 +20,7 @@ const { stableUserAgent } = require('./user-agent');
 const { webstoreDetailId } = require('./webstore');
 const { parseBookmarksHtml, parsePasswordsCsv } = require('./import-data');
 const { READER_EXTRACT_SOURCE, readerIsDark } = require('./reader');
+const { screenshotFilename, pdfFilename, isPdfUrl } = require('./page-capture');
 const {
   sidebarOverlayEligible,
   sidebarLayoutWidth,
@@ -545,6 +546,7 @@ host.fetchWithTimeout = fetchWithTimeout;
 host.toggleReader = (ctx, tab) => toggleReader(ctx, tab);
 host.canReader = (tab) => canReaderTab(tab);
 host.passwordMenuItems = (ctx, tab) => passwordMenuItems(ctx, tab);
+host.captureMenuItems = (ctx, tab) => captureMenuItems(ctx, tab);
 
 function ctxFromSender(sender) {
   for (const ctx of windows) {
@@ -1243,6 +1245,9 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Chromium標準のPDFビューア（論文PDF等）を有効にする。
+      // これが無いとPDFがダウンロード扱いになったり表示できなかったりする
+      plugins: true,
       // シークレットはメモリ上だけのパーティション（persist: を付けない）。
       // Cookie・キャッシュ・localStorage が通常側と分離され、閉じたら消える。
       ...(ctx.partition ? { partition: ctx.partition } : {}),
@@ -1961,8 +1966,21 @@ function attachShortcuts(ctx, wc) {
       if (ctx.htmlFullscreenTabId !== null) requestExitHtmlFullscreen(ctx);
     };
     const activeTab = () => ctx.tabs.get(ctx.activeTabId);
+    // PDFビューア表示中は、検索とズームをビューア側の操作に譲る
+    // （tamagoの検索バー／ページズームより、論文内の検索・拡大が自然なため）
+    const isPdfTabSource = () => {
+      const active = activeTab();
+      return Boolean(active && active.view && active.view.webContents === wc
+        && isPdfUrl(active.url));
+    };
 
-    if (mod && input.shift && key === 'n') {
+    if (mod && input.shift && key === 's') {
+      event.preventDefault();
+      savePageCapture(ctx, activeTab(), 'screenshot');
+    } else if (mod && !input.shift && key === 'p') {
+      event.preventDefault();
+      savePageCapture(ctx, activeTab(), 'pdf');
+    } else if (mod && input.shift && key === 'n') {
       event.preventDefault();
       createWindow({ incognito: true });
     } else if (mod && input.shift && key === 't') {
@@ -1982,7 +2000,7 @@ function attachShortcuts(ctx, wc) {
       event.preventDefault();
       leaveFullscreenForUi();
       sendUi('ui:focus-address');
-    } else if (mod && key === 'f') {
+    } else if (mod && key === 'f' && !isPdfTabSource()) {
       event.preventDefault();
       leaveFullscreenForUi();
       sendUi('ui:focus-find');
@@ -2012,21 +2030,21 @@ function attachShortcuts(ctx, wc) {
         if (active.errorUrl) safeLoad(ctx, active, active.errorUrl);
         else active.view.webContents.reload();
       }
-    } else if (mod && (key === '+' || key === '=' || key === ';')) {
+    } else if (mod && (key === '+' || key === '=' || key === ';') && !isPdfTabSource()) {
       event.preventDefault();
       const active = activeTab();
       if (active && active.view) {
         active.zoomSnapped = false;
         setTabZoom(ctx, active, active.view.webContents.getZoomFactor() + 0.1);
       }
-    } else if (mod && key === '-') {
+    } else if (mod && key === '-' && !isPdfTabSource()) {
       event.preventDefault();
       const active = activeTab();
       if (active && active.view) {
         active.zoomSnapped = false;
         setTabZoom(ctx, active, active.view.webContents.getZoomFactor() - 0.1);
       }
-    } else if (mod && key === '0') {
+    } else if (mod && key === '0' && !isPdfTabSource()) {
       event.preventDefault();
       const active = activeTab();
       if (active && active.view) { active.zoomSnapped = false; setTabZoom(ctx, active, settings.defaultZoom); }
@@ -2116,8 +2134,7 @@ function sanitizeDownloadFilename(filename) {
   return base + ext;
 }
 
-function uniqueDownloadPath(filename) {
-  const dir = downloadDirectory();
+function uniquePathInDirectory(dir, filename) {
   const safeName = sanitizeDownloadFilename(filename);
   const ext = path.extname(safeName);
   const base = path.basename(safeName, ext);
@@ -2129,6 +2146,119 @@ function uniqueDownloadPath(filename) {
   }
   reservedDownloadPaths.add(candidate);
   return candidate;
+}
+
+function uniqueDownloadPath(filename) {
+  return uniquePathInDirectory(downloadDirectory(), filename);
+}
+
+// ---------- スクリーンショット／PDF保存 ----------
+// 保存先はダウンロードフォルダ設定に従う。ファイル名設定がオンなら
+// ダウンロードと同じく保存ダイアログを出す。記録もダウンロードと
+// 同じ扱い（シークレットではメモリ上だけ、ファイル自体は保存される）。
+function chooseCapturePath(ctx, filename, kind) {
+  if (settings.downloadAskFilename && ctx && ctx.win && !ctx.win.isDestroyed()) {
+    const chosen = dialog.showSaveDialogSync(ctx.win, {
+      title: kind === 'pdf' ? 'PDFとして保存' : 'スクリーンショットを保存',
+      defaultPath: path.join(downloadDirectory(), sanitizeDownloadFilename(filename)),
+      buttonLabel: '保存',
+      filters: kind === 'pdf'
+        ? [{ name: 'PDF', extensions: ['pdf'] }]
+        : [{ name: 'PNG画像', extensions: ['png'] }],
+    });
+    if (!chosen) return null;
+    const ext = kind === 'pdf' ? '.pdf' : '.png';
+    let savePath = chosen;
+    if (path.extname(path.basename(savePath)).toLowerCase() !== ext) {
+      savePath += ext;
+    }
+    const dir = path.dirname(savePath);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      return uniqueDownloadPath(filename);
+    }
+    return uniquePathInDirectory(dir, path.basename(savePath));
+  }
+  return uniqueDownloadPath(filename);
+}
+
+function recordCaptureDownload(ctx, tab, savePath, size) {
+  const entry = {
+    id: nextDataId++,
+    filename: path.basename(savePath),
+    path: savePath,
+    url: (() => {
+      try {
+        const u = new URL(tab && tab.url ? tab.url : '');
+        return /^https?:$/i.test(u.protocol) ? u.origin + u.pathname : '';
+      } catch {
+        return '';
+      }
+    })(),
+    total: size,
+    received: size,
+    state: 'completed',
+    finished: true,
+    startedAt: Date.now(),
+    windowId: ctx ? ctx.id : null,
+  };
+  const list = ctx && ctx.incognito ? ctx.downloads : downloads;
+  list.unshift(entry);
+  if (!(ctx && ctx.incognito)) saveDownloads();
+  sendDataState(true);
+}
+
+async function savePageCapture(ctx, tab, kind) {
+  if (!ctx || !tab || tab.capturing) return;
+  ensureView(ctx, tab);
+  const wc = tab.view && tab.view.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  const filename = kind === 'pdf'
+    ? pdfFilename(tab.title)
+    : screenshotFilename(tab.title);
+  const savePath = chooseCapturePath(ctx, filename, kind);
+  if (!savePath) return; // 保存ダイアログでキャンセル
+  tab.capturing = true;
+  try {
+    let buffer;
+    if (kind === 'pdf') {
+      buffer = await wc.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+      });
+    } else {
+      const image = await wc.capturePage();
+      buffer = image.toPNG();
+    }
+    if (!buffer || buffer.length === 0) throw new Error('empty capture');
+    await fs.promises.writeFile(savePath, buffer);
+    recordCaptureDownload(ctx, tab, savePath, buffer.length);
+  } catch (error) {
+    diag('page-capture-failed', {
+      kind,
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+    try { await fs.promises.unlink(savePath); } catch { /* 部分ファイルが無ければよい */ }
+    toast(ctx, kind === 'pdf' ? 'PDFとして保存できませんでした' : 'スクリーンショットを保存できませんでした');
+  } finally {
+    tab.capturing = false;
+    reservedDownloadPaths.delete(savePath);
+  }
+}
+
+function captureMenuItems(ctx, tab) {
+  if (!tab) return [];
+  return [
+    {
+      label: 'スクリーンショットを保存',
+      click: () => { savePageCapture(ctx, tab, 'screenshot'); },
+    },
+    {
+      label: 'PDFとして保存',
+      click: () => { savePageCapture(ctx, tab, 'pdf'); },
+    },
+  ];
 }
 
 const sessionsWithHandlers = new WeakSet();
