@@ -1,5 +1,10 @@
 # tamago
 
+## 0.2.35
+
+- ElectronをcastLabs版（Electron for Content Security、Widevine CDM同梱）に切り替え、Prime Video等のDRM動画を再生できる形にした。castLabs版の最新安定が45.5.0+wvcusのため、Electronは45.8.3から45.5.0+wvcusになる。起動時にWidevine CDMを読み込む（初回はダウンロードが走る）。本番用VMP署名にはcastLabs EVSの無料アカウントが必要で、未署名のビルドではDRM動画は再生できない（手順はRELEASE.md）。User-Agentはtamagoのまま
+- npm版でElectron本体を取得する経路もcastLabs版の配布zipに合わせた
+
 ## 0.2.34
 
 - 「起動時にタブを折りたたむ」がオンのとき、一度展開ボタンで明示展開してから格納し直すと、その後のホバー展開が自動で折りたたまれなくなる問題を修正（展開ボタンに残ったフォーカスを「検索入力中」と誤判定していた。閉じないのは検索入力中・タブメニュー表示中だけにした）
@@ -381,8 +386,12 @@ https（またはlocalhost）のオリジンに限って許可している。
 現在の環境での対応状況は `tamago://about` に表示する。動作確認用の
 テストページ（webauthn.io）へのリンクもそこにある。
 
-Electronのバージョンは現在 `^45.8.3`。Electronを更新するときは、メジャーバージョンを跨ぐ互換性
-確認（破壊的変更の洗い出しと各OSでの実機確認）を行う。
+ElectronはcastLabs版（Electron for Content Security）で、バージョンは現在
+`github:castlabs/electron-releases#v45.5.0+wvcus`。Prime Video等のDRM動画に
+必要なWidevine CDMを同梱するための切り替えで、公式Electronより少し古い
+バージョンになることがある。更新するときはcastLabs版のリリースを確認し、
+メジャーバージョンを跨ぐ場合は互換性確認（破壊的変更の洗い出しと各OSでの
+実機確認）を行う。VMP署名の手順はRELEASE.mdを参照。
 
 ## 構成
 
