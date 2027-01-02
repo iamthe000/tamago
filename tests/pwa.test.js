@@ -10,10 +10,10 @@ const {
   appIdFor,
   appIdFromArgv,
   isPwaOpenableUrl,
-  pwaMenuVisible,
-  pwaMenuBounds,
-  PWA_MENU_MARGIN,
-  PWA_MENU_BUTTON_SIZE,
+  PWA_TITLEBAR_HEIGHT,
+  pwaOriginLabel,
+  pwaTitlebarColors,
+  pwaTitlebarLayout,
 } = require('../pwa');
 
 const MANIFEST_URL = 'https://example.com/app/manifest.webmanifest';
@@ -152,44 +152,74 @@ test('isPwaOpenableUrl: http/httpsだけ通常ウィンドウで開ける', () =
   assert.equal(isPwaOpenableUrl(undefined), false);
 });
 
-test('pwaMenuVisible: フルスクリーン中と開けないURLでは隠す', () => {
-  assert.equal(pwaMenuVisible({ url: 'https://example.com/' }), true);
-  assert.equal(pwaMenuVisible({ url: 'https://example.com/', fullscreen: true }), false);
-  assert.equal(pwaMenuVisible({ url: 'https://example.com/', htmlFullscreen: true }), false);
-  assert.equal(pwaMenuVisible({ url: 'about:blank' }), false);
-  assert.equal(pwaMenuVisible(), false);
+test('pwaOriginLabel: http/httpsはホスト名、それ以外はアプリ名', () => {
+  assert.equal(pwaOriginLabel('https://iamthe000.github.io/app/?x=1', 'App'), 'iamthe000.github.io');
+  assert.equal(pwaOriginLabel('http://localhost:3000/', 'App'), 'localhost:3000');
+  assert.equal(pwaOriginLabel('https://example.com:8443/', 'App'), 'example.com:8443');
+  // パス等を晒さない。about:blank・内部スキーム・file: はアプリ名
+  assert.equal(pwaOriginLabel('about:blank', 'App'), 'App');
+  assert.equal(pwaOriginLabel('tamago://settings', 'App'), 'App');
+  assert.equal(pwaOriginLabel('file:///etc/passwd', 'App'), 'App');
+  assert.equal(pwaOriginLabel('javascript:alert(1)', 'App'), 'App');
+  assert.equal(pwaOriginLabel('', 'App'), 'App');
+  assert.equal(pwaOriginLabel(undefined), '');
 });
 
-test('pwaMenuBounds: 閉じているときは右上の三点ボタンだけ', () => {
-  assert.deepEqual(pwaMenuBounds(1100, 780), {
-    x: 1100 - PWA_MENU_MARGIN - PWA_MENU_BUTTON_SIZE,
-    y: PWA_MENU_MARGIN,
-    width: PWA_MENU_BUTTON_SIZE,
-    height: PWA_MENU_BUTTON_SIZE,
-  });
-  // 最大化・リサイズ後も右端から同じ余白
-  const bounds = pwaMenuBounds(1920, 1040);
-  assert.equal(bounds.x + bounds.width, 1920 - PWA_MENU_MARGIN);
-  assert.equal(bounds.y, PWA_MENU_MARGIN);
+test('pwaTitlebarColors: theme_colorを背景にし、読める文字色を選ぶ', () => {
+  // 淡い黄色（ChromeのPWAバー風）には濃色の文字
+  const pale = pwaTitlebarColors('#fdf6c9', '#f6df9a');
+  assert.equal(pale.background, '#fdf6c9');
+  assert.equal(pale.foreground, '#202124');
+  // 濃いtheme_colorには白文字
+  const dark = pwaTitlebarColors('#123456', '#f6df9a');
+  assert.equal(dark.background, '#123456');
+  assert.equal(dark.foreground, '#ffffff');
+  assert.match(dark.hover, /^rgba\(255, 255, 255,/);
+  assert.match(pale.circle, /^rgba\(32, 33, 36,/);
+  // 短縮形も展開する
+  assert.equal(pwaTitlebarColors('#abc', '').background, '#aabbcc');
 });
 
-test('pwaMenuBounds: 開くと全面に広がって外側クリックを受ける', () => {
-  assert.deepEqual(pwaMenuBounds(1100, 780, true), {
-    x: 0, y: 0, width: 1100, height: 780,
-  });
-  assert.deepEqual(pwaMenuBounds(1920, 1040, true), {
-    x: 0, y: 0, width: 1920, height: 1040,
-  });
+test('pwaTitlebarColors: theme_colorが無ければ既定色、半透明は白に均す', () => {
+  assert.equal(pwaTitlebarColors('', '#f6df9a').background, '#f6df9a');
+  assert.equal(pwaTitlebarColors('red', '#f6df9a').background, '#f6df9a');
+  assert.equal(pwaTitlebarColors('', '').background, '#f6df9a');
+  assert.equal(pwaTitlebarColors('not-a-color', 'also-bad').background, '#f6df9a');
+  // alpha 0 の黒は白に均され、文字は濃色になる
+  const transparent = pwaTitlebarColors('#00000000', '#f6df9a');
+  assert.equal(transparent.background, '#ffffff');
+  assert.equal(transparent.foreground, '#202124');
+  // 5桁・7桁のような壊れた値は既定色へ
+  assert.equal(pwaTitlebarColors('#12345', '#f6df9a').background, '#f6df9a');
+  assert.equal(pwaTitlebarColors('#1234567', '#f6df9a').background, '#f6df9a');
 });
 
-test('pwaMenuBounds: 狭いウィンドウでもはみ出さない', () => {
-  for (const open of [false, true]) {
-    const bounds = pwaMenuBounds(100, 40, open);
-    assert.ok(bounds.x >= 0);
-    assert.ok(bounds.y >= 0);
-    assert.ok(bounds.x + bounds.width <= 100);
-    assert.ok(bounds.y + bounds.height <= 40);
+test('pwaTitlebarLayout: ページはバーの下、メニュー展開でもページは動かない', () => {
+  const closed = pwaTitlebarLayout(1100, 780);
+  assert.equal(closed.barHeight, PWA_TITLEBAR_HEIGHT);
+  assert.deepEqual(closed.titlebar, { x: 0, y: 0, width: 1100, height: PWA_TITLEBAR_HEIGHT });
+  assert.deepEqual(closed.page, {
+    x: 0, y: PWA_TITLEBAR_HEIGHT, width: 1100, height: 780 - PWA_TITLEBAR_HEIGHT,
+  });
+  const open = pwaTitlebarLayout(1100, 780, { menuOpen: true });
+  // タイトルバーViewだけ全面に広がって外側クリックを受ける
+  assert.deepEqual(open.titlebar, { x: 0, y: 0, width: 1100, height: 780 });
+  assert.deepEqual(open.page, closed.page);
+});
+
+test('pwaTitlebarLayout: フルスクリーン中はバーを消してページ全面', () => {
+  for (const options of [{ fullscreen: true }, { htmlFullscreen: true }]) {
+    const layout = pwaTitlebarLayout(1920, 1080, { ...options, menuOpen: true });
+    assert.equal(layout.barHeight, 0);
+    assert.deepEqual(layout.titlebar, { x: 0, y: 0, width: 1920, height: 0 });
+    assert.deepEqual(layout.page, { x: 0, y: 0, width: 1920, height: 1080 });
   }
-  assert.deepEqual(pwaMenuBounds(0, 0, true), { x: 0, y: 0, width: 0, height: 0 });
-  assert.deepEqual(pwaMenuBounds('x', undefined), { x: 0, y: 0, width: 0, height: 0 });
+});
+
+test('pwaTitlebarLayout: 狭い・壊れた寸法でもはみ出さない', () => {
+  const small = pwaTitlebarLayout(100, 30, { menuOpen: true });
+  assert.equal(small.barHeight, 30);
+  assert.deepEqual(small.page, { x: 0, y: 30, width: 100, height: 0 });
+  assert.deepEqual(pwaTitlebarLayout(0, 0).page, { x: 0, y: 0, width: 0, height: 0 });
+  assert.deepEqual(pwaTitlebarLayout('x', undefined).titlebar, { x: 0, y: 0, width: 0, height: 0 });
 });

@@ -85,12 +85,15 @@ contextBridge.exposeInMainWorld('browserAPI', {
   toggleTranslate: () => ipcRenderer.send('nav:toggle-translate'),
   toggleReader: () => ipcRenderer.send('nav:toggle-reader'),
   installPwa: () => ipcRenderer.send('nav:install-pwa'),
-  // PWA専用ウィンドウ右上の三点リーダーメニュー（オーバーレイ側）で使う。
-  // main側で送信元がそのオーバーレイか確認するので、他の画面から
+  // PWA専用ウィンドウのChrome風タイトルバー側で使う。
+  // main側で送信元がそのタイトルバーか確認するので、他の画面から
   // 呼んでも何も起きない
-  pwaMenuState: (open) => ipcRenderer.send('ui:pwa-menu-state', Boolean(open)),
-  pwaMenuAction: (action) => ipcRenderer.send('ui:pwa-menu-action', String(action || '')),
-  onPwaMenuClose: (callback) => ipcRenderer.on('pwa-menu:close', () => callback()),
+  pwaTitlebarReady: () => ipcRenderer.send('ui:pwa-titlebar-ready'),
+  pwaTitlebarMenuState: (open) => ipcRenderer.send('ui:pwa-titlebar-menu-state', Boolean(open)),
+  pwaTitlebarMenuAction: (action) => ipcRenderer.send('ui:pwa-titlebar-menu-action', String(action || '')),
+  pwaTitlebarWindowAction: (action) => ipcRenderer.send('ui:pwa-titlebar-window-action', String(action || '')),
+  onPwaTitlebarState: (callback) => ipcRenderer.on('pwa-titlebar:state', (_event, state) => callback(state)),
+  onPwaTitlebarCloseMenu: (callback) => ipcRenderer.on('pwa-titlebar:close-menu', () => callback()),
   openPwaApp: (id) => ipcRenderer.send('pwa:open-app', id),
   removePwaApp: (id) => ipcRenderer.send('pwa:remove-app', id),
   importBookmarks: () => ipcRenderer.invoke('import:bookmarks'),
