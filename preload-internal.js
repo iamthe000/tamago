@@ -21,6 +21,8 @@ if (location.protocol === 'tamago:' && isTopFrame) {
     open: (url, newTab) => ipcRenderer.send('internal:open', url, { newTab: Boolean(newTab) }),
     addBookmark: (title, url) => ipcRenderer.invoke('internal:add-bookmark', title, url),
     removeBookmark: (id) => ipcRenderer.send('internal:remove-bookmark', id),
+    setBookmarkShortcut: (id, combo) => ipcRenderer.invoke('internal:set-bookmark-shortcut', id, combo),
+    setBookmarkShortcutCapture: (active) => ipcRenderer.send('internal:bookmark-shortcut-capture', Boolean(active)),
     removeHistory: (id) => ipcRenderer.send('internal:remove-history', id),
     clearHistory: () => ipcRenderer.send('internal:clear-history'),
     openDownloadFolder: (id) => ipcRenderer.send('internal:download-open-folder', id),

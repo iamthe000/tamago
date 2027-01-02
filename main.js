@@ -19,6 +19,11 @@ const { normalizeVolume } = require('./audio-volume');
 const { stableUserAgent } = require('./user-agent');
 const { webstoreDetailId } = require('./webstore');
 const { parseBookmarksHtml, parsePasswordsCsv } = require('./import-data');
+const {
+  formatBookmarkShortcut,
+  validateBookmarkShortcut,
+  sanitizeBookmarkShortcut,
+} = require('./bookmark-shortcut');
 const { READER_EXTRACT_SOURCE, readerIsDark } = require('./reader');
 const { screenshotFilename, pdfFilename, isPdfUrl } = require('./page-capture');
 const {
@@ -285,7 +290,7 @@ function writeJson(name, value) {
 }
 
 let settings = { ...DEFAULT_SETTINGS };
-let bookmarks = []; // { id, title, url, createdAt }
+let bookmarks = []; // { id, title, url, createdAt, favicon, shortcut? } shortcut は任意（旧データ互換）
 let history = []; // { id, title, url, visitedAt } 新しい順
 let downloads = []; // 通常ウィンドウのダウンロード記録
 let typingBest = null; // タイピングゲームのベスト { score, accuracy, wpm, date }
@@ -319,17 +324,24 @@ function loadData() {
   const asText = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 
   const savedBookmarks = readJson('bookmarks.json', []);
+  const seenShortcuts = new Set();
   bookmarks = Array.isArray(savedBookmarks)
     ? savedBookmarks
         .filter((b) => b && isOpenableUrl(b.url))
         .slice(0, 1000)
-        .map((b) => ({
-          id: normalizeId(b),
-          title: asText(b.title, 500) || b.url,
-          url: b.url.slice(0, 4096),
-          createdAt: Number(b.createdAt) || 0,
-          favicon: asText(b.favicon, 2048),
-        }))
+        .map((b) => {
+          // shortcut は後から足した任意フィールド。無い旧データはそのまま、
+          // 壊れた値・既存キーとの衝突・重複（先勝ち）は落として読む。
+          const shortcut = sanitizeBookmarkShortcut(b.shortcut, seenShortcuts);
+          return {
+            id: normalizeId(b),
+            title: asText(b.title, 500) || b.url,
+            url: b.url.slice(0, 4096),
+            createdAt: Number(b.createdAt) || 0,
+            favicon: asText(b.favicon, 2048),
+            ...(shortcut ? { shortcut } : {}),
+          };
+        })
     : [];
   const savedHistory = readJson('history.json', []);
   history = Array.isArray(savedHistory)
@@ -2074,11 +2086,21 @@ async function togglePictureInPicture(ctx) {
 }
 
 // ---------- ショートカット ----------
+// ブックマーク管理画面でキー入力をキャプチャ中のWebContents。
+// キャプチャ中は既存ショートカットも含めて発火させず、ページ側の
+// keydown にそのまま渡す（割り当て済みキーや Ctrl+T を押した瞬間に
+// 遷移してしまい、キャプチャできない事故を防ぐ）。
+const bookmarkShortcutCaptureWcIds = new Set();
+
 function attachShortcuts(ctx, wc) {
+  // キャプチャ中に遷移・破棄されたら抑制を残さない
+  wc.on('did-navigate', () => bookmarkShortcutCaptureWcIds.delete(wc.id));
+  wc.once('destroyed', () => bookmarkShortcutCaptureWcIds.delete(wc.id));
   // before-input-event はキーボード専用（ホイールは来ない）。
   // Ctrl+ホイールズームはタブ用preloadが拾って 'tab:wheel-zoom' で来る
   wc.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
+    if (bookmarkShortcutCaptureWcIds.has(wc.id)) return;
     const mod = input.control || input.meta;
     const key = (input.key || '').toLowerCase();
     const sendUi = (channel, arg) => {
@@ -2203,8 +2225,36 @@ function attachShortcuts(ctx, wc) {
       event.preventDefault();
       const active = activeTab();
       if (active && active.view) goForward(active.view.webContents);
+    } else if (!ctx.incognito && !input.isAutoRepeat && !input.isComposing) {
+      // ブックマークに割り当てたキー。既存ショートカットと衝突する組み合わせは
+      // 割り当て自体を禁止しているので、ここは最後でよい。
+      // シークレットでは発火させない。開き方はブックマークの通常クリックと
+      // 同じ「今のタブで開く」（Ctrl+クリックの新規タブではない）。
+      const shortcut = formatBookmarkShortcut(input);
+      const bookmark = shortcut
+        ? bookmarks.find((b) => b.shortcut === shortcut)
+        : null;
+      if (bookmark) {
+        event.preventDefault();
+        leaveFullscreenForUi();
+        openUrl(ctx, bookmark.url);
+      }
     }
   });
+}
+
+// ブックマークへショートカットを割り当てる／解除する（combo が null で解除）。
+// 重複・既存キーとの衝突・修飾キー不足は理由付きで弾く。
+function setBookmarkShortcut(id, combo) {
+  const bookmark = bookmarks.find((b) => b.id === id);
+  if (!bookmark) return { ok: false, reason: 'not-found' };
+  const result = validateBookmarkShortcut(combo, bookmarks, bookmark.id);
+  if (!result.ok) return result;
+  if (result.shortcut) bookmark.shortcut = result.shortcut;
+  else delete bookmark.shortcut;
+  saveBookmarks();
+  sendDataState(true);
+  return { ok: true, shortcut: result.shortcut };
 }
 
 // ---------- ブックマーク ----------
@@ -4142,6 +4192,8 @@ function ensureSidebarOverlayView(ctx) {
     if (!targetUrl.startsWith('file://')) event.preventDefault();
   });
   ctx.sidebarOverlayView = view;
+  // オーバーレイにフォーカスがある間も通常ウィンドウのショートカットを効かせる
+  attachShortcuts(ctx, wc);
   ctx.sidebarOverlayReady = wc.loadFile(
     path.join(__dirname, 'renderer', 'index.html'),
     { query: { sidebarOverlay: '1' } },
@@ -5209,7 +5261,7 @@ const INTERNAL_API_ALLOW = {
   settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open', 'pickExtension', 'setExtensionEnabled', 'removeExtension', 'openExtensionPopup', 'setExtensionPinned', 'importBookmarks', 'importPasswords', 'removePassword', 'openPwaApp', 'removePwaApp'],
   reader: ['getState', 'updateSettings', 'open'],
   history: ['getState', 'open', 'removeHistory', 'clearHistory'],
-  bookmarks: ['getState', 'open', 'addBookmark', 'removeBookmark'],
+  bookmarks: ['getState', 'open', 'addBookmark', 'removeBookmark', 'setBookmarkShortcut', 'setBookmarkShortcutCapture'],
   downloads: ['getState', 'open', 'downloadOpenFolder', 'downloadOpenFile', 'downloadCancel', 'downloadClearFinished'],
   about: ['getState', 'open', 'checkUpdate', 'restartUpdate'],
   version: ['getState', 'open', 'checkUpdate', 'restartUpdate'],
@@ -5359,6 +5411,15 @@ ipcMain.on('internal:remove-bookmark', (event, id) => {
   bookmarks = bookmarks.filter((b) => b.id !== id);
   saveBookmarks();
   sendDataState(true);
+});
+ipcMain.handle('internal:set-bookmark-shortcut', (event, id, combo) => {
+  if (!internalAllowed(event, 'setBookmarkShortcut')) return { ok: false, reason: 'invalid' };
+  return setBookmarkShortcut(id, combo === undefined ? null : combo);
+});
+ipcMain.on('internal:bookmark-shortcut-capture', (event, active) => {
+  if (!internalAllowed(event, 'setBookmarkShortcutCapture')) return;
+  if (active) bookmarkShortcutCaptureWcIds.add(event.sender.id);
+  else bookmarkShortcutCaptureWcIds.delete(event.sender.id);
 });
 ipcMain.on('internal:remove-history', (event, id) => {
   const ctx = internalAllowed(event, 'removeHistory');

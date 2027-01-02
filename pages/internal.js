@@ -101,7 +101,8 @@ function renderListInto(holder, options) {
     list.textContent = '';
     const shown = options.items.filter((item) => !query
       || text(item.title).toLowerCase().includes(query)
-      || text(item.url || item.filename).toLowerCase().includes(query));
+      || text(item.url || item.filename).toLowerCase().includes(query)
+      || text(item.shortcut).toLowerCase().includes(query));
     if (shown.length === 0) {
       list.appendChild(el('li', 'empty', query ? '見つかりませんでした' : options.emptyText));
       return;
@@ -128,6 +129,10 @@ function renderListInto(holder, options) {
         });
       }
       li.appendChild(main);
+      if (options.itemActions) {
+        const actions = options.itemActions(item);
+        if (actions) li.appendChild(actions);
+      }
       const dateText = formatDate(item.visitedAt || item.createdAt || item.startedAt);
       if (dateText) li.appendChild(el('span', 'item-meta', dateText));
       if (options.onRemove) {
@@ -735,6 +740,149 @@ function renderHistory() {
   });
 }
 
+// ---------- ブックマークのショートカット割り当て ----------
+// 「キーを設定」を押してから押したキーをキャプチャする。検証（重複・
+// 既存キーとの衝突・修飾キー必須）は main 側が正で、ここは入力を渡して
+// 理由を表示するだけ。キャプチャ中は main 側のショートカット発火を止める
+// （割り当て済みキーや Ctrl+T を押した瞬間に遷移しないように）。
+let capturingBookmarkId = null;
+let shortcutMessageEl = null;
+
+function setShortcutMessage(message) {
+  if (!shortcutMessageEl) return;
+  shortcutMessageEl.textContent = message || '';
+  shortcutMessageEl.hidden = !message;
+}
+
+function refreshCaptureButtons() {
+  for (const button of content.querySelectorAll('[data-shortcut-for]')) {
+    const capturing = Number(button.dataset.shortcutFor) === capturingBookmarkId;
+    button.classList.toggle('capturing', capturing);
+    if (capturing) button.textContent = 'キーを押してください…';
+    else button.textContent = button.dataset.shortcutLabel || 'キーを設定';
+  }
+}
+
+function startShortcutCapture(id) {
+  capturingBookmarkId = id;
+  window.tamagoAPI.setBookmarkShortcutCapture(true);
+  setShortcutMessage('Ctrl / Alt / Meta のいずれかを含むキーを押してください。Escでキャンセルします。');
+  refreshCaptureButtons();
+}
+
+function stopShortcutCapture() {
+  if (capturingBookmarkId === null) return;
+  capturingBookmarkId = null;
+  window.tamagoAPI.setBookmarkShortcutCapture(false);
+  refreshCaptureButtons();
+}
+
+const SHORTCUT_ERROR_MESSAGES = {
+  'modifier-required': 'Ctrl / Alt / Meta のいずれかを含むキーを押してください（Shiftだけ・単独キーは設定できません）。',
+  'invalid-key': 'そのキーは設定できません。英字・数字・F1〜F12・記号キーで試してください。',
+  reserved: 'そのキーは既存のショートカットや編集操作と衝突するため設定できません。',
+  duplicate: 'そのキーは別のブックマークに割り当て済みです。',
+  'not-found': 'ブックマークが見つかりませんでした。',
+  invalid: '設定できませんでした。',
+};
+
+document.addEventListener('keydown', async (event) => {
+  if (capturingBookmarkId === null || route !== 'bookmarks') return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === 'Escape') {
+    stopShortcutCapture();
+    setShortcutMessage('');
+    return;
+  }
+  // 修飾キー単独は組み合わせの途中なので待つ
+  if (['Control', 'Alt', 'Shift', 'Meta'].includes(event.key)) return;
+  if (event.repeat) return;
+  const id = capturingBookmarkId;
+  let result = null;
+  try {
+    result = await window.tamagoAPI.setBookmarkShortcut(id, {
+      control: event.ctrlKey,
+      meta: event.metaKey,
+      alt: event.altKey,
+      shift: event.shiftKey,
+      key: event.key,
+      code: event.code,
+    });
+  } catch {
+    result = null;
+  }
+  if (result && result.ok) {
+    stopShortcutCapture();
+    setShortcutMessage('');
+    // 一覧は data 更新で再描画され、新しいキーが表示される
+  } else {
+    // 失敗したらキャプチャを続けて、別のキーをそのまま試せるようにする
+    const reason = result && result.reason;
+    let message = SHORTCUT_ERROR_MESSAGES[reason] || '設定できませんでした。';
+    if (reason === 'duplicate' && result.conflictTitle) {
+      message = `そのキーは「${result.conflictTitle}」に割り当て済みです。`;
+    }
+    setShortcutMessage(`${message}別のキーを押すか、Escでキャンセルしてください。`);
+  }
+}, true);
+
+// キャプチャ中に別の場所をクリックしたらやめる（入力欄へ打てなくならないように）
+document.addEventListener('pointerdown', (event) => {
+  if (capturingBookmarkId === null) return;
+  if (event.target.closest && event.target.closest('.shortcut-controls')) return;
+  stopShortcutCapture();
+  setShortcutMessage('');
+});
+
+// フォーカスを失ったらキャプチャをやめる（抑制が残らないように）
+window.addEventListener('blur', () => {
+  stopShortcutCapture();
+});
+window.addEventListener('pagehide', () => {
+  stopShortcutCapture();
+});
+
+function bookmarkShortcutControls(item) {
+  const holder = el('span', 'shortcut-controls');
+  const label = item.shortcut || 'キーを設定';
+  const button = el('button', 'pill-button shortcut-button', label);
+  button.type = 'button';
+  button.dataset.shortcutFor = String(item.id);
+  button.dataset.shortcutLabel = label;
+  button.title = item.shortcut
+    ? '押して別のキーに変更'
+    : '押してから、割り当てたいキーを押す';
+  button.setAttribute('aria-label', item.shortcut
+    ? `ショートカット ${item.shortcut} を変更`
+    : 'ショートカットを設定');
+  if (capturingBookmarkId === item.id) {
+    button.classList.add('capturing');
+    button.textContent = 'キーを押してください…';
+  }
+  button.addEventListener('click', () => {
+    if (capturingBookmarkId === item.id) {
+      stopShortcutCapture();
+      setShortcutMessage('');
+    } else {
+      startShortcutCapture(item.id);
+    }
+  });
+  holder.appendChild(button);
+  if (item.shortcut) {
+    const clear = el('button', 'pill-button shortcut-clear', '解除');
+    clear.type = 'button';
+    clear.title = 'ショートカットを解除';
+    clear.setAttribute('aria-label', 'ショートカットを解除');
+    clear.addEventListener('click', async () => {
+      if (capturingBookmarkId === item.id) stopShortcutCapture();
+      await window.tamagoAPI.setBookmarkShortcut(item.id, null).catch(() => null);
+    });
+    holder.appendChild(clear);
+  }
+  return holder;
+}
+
 function renderBookmarks() {
   content.textContent = '';
   const box = card();
@@ -782,10 +930,21 @@ function renderBookmarks() {
     }
   });
   box.append(form, message);
+  box.appendChild(el('p', 'note',
+    '各ブックマークの「キーを設定」からショートカットを割り当てられます'
+    + '（Ctrl / Alt / Meta のいずれか必須、既存ショートカットとは重複不可）。'
+    + '通常ウィンドウで押すと今のタブで開きます。シークレットモードでは発火しません。'));
+  shortcutMessageEl = el('p', 'note shortcut-message');
+  shortcutMessageEl.hidden = true;
+  box.appendChild(shortcutMessageEl);
+  if (capturingBookmarkId !== null) {
+    setShortcutMessage('Ctrl / Alt / Meta のいずれかを含むキーを押してください。Escでキャンセルします。');
+  }
   renderListInto(box, {
     items: state.bookmarks,
     searchPlaceholder: 'ブックマークを検索',
     emptyText: 'ブックマークはまだありません',
+    itemActions: bookmarkShortcutControls,
     onRemove: (item) => window.tamagoAPI.removeBookmark(item.id),
   });
 }
