@@ -22,6 +22,16 @@ const { parseBookmarksHtml, parsePasswordsCsv } = require('./import-data');
 const { READER_EXTRACT_SOURCE, readerIsDark } = require('./reader');
 const { screenshotFilename, pdfFilename, isPdfUrl } = require('./page-capture');
 const {
+  parseManifest,
+  sanitizeAppName,
+  sanitizePwaApps,
+  appIdFor,
+  appIdFromArgv,
+  icoFromPng,
+  desktopEntryContent,
+  isSecurePageUrl,
+} = require('./pwa');
+const {
   sidebarOverlayEligible,
   sidebarLayoutWidth,
   sidebarOverlayBounds,
@@ -283,6 +293,7 @@ let typingBest = null; // タイピングゲームのベスト { score, accuracy
 let extensions = [];
 // インポートしたパスワード。password は safeStorage で暗号化した base64 だけを持つ
 let passwords = []; // { id, name, url, username, encrypted, createdAt }
+let pwaApps = []; // 「アプリとして追加」したPWA。sanitizePwaApps 参照
 const downloadItems = new Map(); // id -> { item, ctx, entry }
 let nextDataId = 1;
 let crashReporterHost = null;
@@ -400,6 +411,8 @@ function loadData() {
         }))
     : [];
 
+  pwaApps = sanitizePwaApps(readJson('pwa-apps.json', []));
+
   const ids = [...bookmarks, ...history, ...downloads, ...passwords]
     .map((item) => Number(item.id) || 0);
   nextDataId = Math.max(0, ...ids) + 1;
@@ -408,6 +421,17 @@ function loadData() {
 function saveSettings() { writeJson('settings.json', settings); }
 function saveBookmarks() { writeJson('bookmarks.json', bookmarks); }
 function savePasswords() { writeJson('passwords.json', passwords); }
+function savePwaApps() { writeJson('pwa-apps.json', pwaApps); }
+function publicPwaApps() {
+  return pwaApps.map((entry) => ({
+    id: entry.id,
+    name: entry.name,
+    shortName: entry.shortName,
+    startUrl: entry.startUrl,
+    themeColor: entry.themeColor,
+    createdAt: entry.createdAt,
+  }));
+}
 // 設定画面へ渡すのはメタ情報だけ。暗号文も平文も渡さない
 function publicPasswords() {
   return passwords.map(({ id, name, url, username }) => ({ id, name, url, username }));
@@ -547,6 +571,7 @@ host.toggleReader = (ctx, tab) => toggleReader(ctx, tab);
 host.canReader = (tab) => canReaderTab(tab);
 host.passwordMenuItems = (ctx, tab) => passwordMenuItems(ctx, tab);
 host.captureMenuItems = (ctx, tab) => captureMenuItems(ctx, tab);
+host.pwaMenuItems = (ctx, tab) => pwaMenuItems(ctx, tab);
 
 function ctxFromSender(sender) {
   for (const ctx of windows) {
@@ -850,6 +875,12 @@ function sendState(ctx) {
     canReader: Boolean(active && (/^(https?|file):/i.test(active.url || '')
       || tamagoHost(active.url) === 'reader')),
     readerActive: Boolean(active && tamagoHost(active.url) === 'reader'),
+    // PWA追加ボタン用。インストール可能なページでだけ出す
+    // （シークレットでは追加不可なので出さない）
+    canInstallPwa: Boolean(!ctx.incognito && active && active.pwa),
+    pwaInstalled: Boolean(active && active.pwa
+      && pwaApps.some((entry) => entry.id === appIdFor(active.pwa))),
+    pwaName: active && active.pwa ? active.pwa.shortName : '',
   };
   ctx.win.webContents.send('tabs:state', statePayload);
   if (ctx.sidebarOverlayView && !ctx.sidebarOverlayView.webContents.isDestroyed()) {
@@ -890,6 +921,7 @@ function dataStateFor(ctx, host = null, tab = null) {
     typingBest: ctx.incognito ? null : typingBest,
     extensions: publicExtensions(),
     passwords: publicPasswords(),
+    pwaApps: ctx.incognito ? [] : publicPwaApps(),
     update: getUpdateState(),
     passkey: passkeyStatus(),
     versions: {
@@ -915,9 +947,16 @@ function dataStateFor(ctx, host = null, tab = null) {
     typingBest: null,
     extensions: [],
     passwords: [],
+    pwaApps: [],
   };
   if (host === 'settings') {
-    return { ...base, settings, extensions: full.extensions, passwords: full.passwords };
+    return {
+      ...base,
+      settings,
+      extensions: full.extensions,
+      passwords: full.passwords,
+      pwaApps: full.pwaApps,
+    };
   }
   if (host === 'reader') {
     const content = tab && tab.reader ? tab.reader : null;
@@ -1357,6 +1396,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
     if (originOf(targetUrl) !== originOf(tab.url)) {
       const fallback = fallbackFaviconUrl(targetUrl);
       setTabFavicons(tab, fallback ? [fallback] : []);
+      tab.pwa = null; // 前のサイトのPWA判定を持ち越さない
     }
     tab.url = targetUrl;
     tab.pendingUrl = '';
@@ -1414,6 +1454,7 @@ function ensureView(ctx, tab, { loadPending = true } = {}) {
   });
   wc.on('did-finish-load', () => {
     if (!alive()) return;
+    detectPwa(ctx, tab).catch(() => {});
     injectPasskeyShim(wc); // dom-readyで入らなかった場合の保険（冪等）
     tab.internalRetryCount = 0;
     tab.crashCount = 0; // 正常に読み込めたらクラッシュ回数は数え直す
@@ -2259,6 +2300,363 @@ function captureMenuItems(ctx, tab) {
       click: () => { savePageCapture(ctx, tab, 'pdf'); },
     },
   ];
+}
+
+// ---------- PWA（アプリとして追加） ----------
+// manifest を読んでインストール可能か判定し、デスクトップ／スタート
+// メニューにショートカットを作る。ショートカットは tamago --app=<id>
+// で起動し、タブバーの無い専用ウィンドウで start_url を開く。
+// シークレットでは検出も追加もしない。
+const pwaManifestCache = new Map(); // manifestUrl -> { at, app }
+const pwaAppWindows = new Map(); // id -> BrowserWindow
+
+// セッション経由で取る（User-Agent は tamago のまま、ログイン状態も共有）
+function fetchPwaResource(ses, url, timeoutMs = 10000) {
+  const fetchFn = ses && typeof ses.fetch === 'function'
+    ? (u) => ses.fetch(u)
+    : (u) => fetch(u);
+  return Promise.race([
+    fetchFn(url),
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('timeout')), timeoutMs);
+    }),
+  ]);
+}
+
+async function detectPwa(ctx, tab) {
+  if (!ctx || ctx.incognito || !tab || !tab.view) return;
+  const wc = tab.view.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  const pageUrl = wc.getURL();
+  if (!isSecurePageUrl(pageUrl)) {
+    if (tab.pwa) { tab.pwa = null; sendState(ctx); }
+    return;
+  }
+  let manifestUrl = '';
+  try {
+    manifestUrl = await wc.executeJavaScript(
+      '(() => { const l = document.querySelector(\'link[rel~="manifest"]\'); return l ? l.href : \'\'; })()',
+      true,
+    );
+  } catch {
+    return; // 遷移直後等
+  }
+  if (!manifestUrl || !isSecurePageUrl(manifestUrl)) {
+    if (tab.pwa) { tab.pwa = null; sendState(ctx); }
+    return;
+  }
+  const cached = pwaManifestCache.get(manifestUrl);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) {
+    tab.pwa = cached.app;
+    sendState(ctx);
+    return;
+  }
+  let appInfo = null;
+  try {
+    const response = await fetchPwaResource(ctx.session, manifestUrl, 10000);
+    if (response.ok) {
+      const text = await response.text();
+      if (text.length <= 512 * 1024) {
+        appInfo = parseManifest(JSON.parse(text), manifestUrl, pageUrl);
+      }
+    }
+  } catch {
+    appInfo = null;
+  }
+  pwaManifestCache.set(manifestUrl, { at: Date.now(), app: appInfo });
+  // 取得中に別ページへ移っていたら古い判定を付けない
+  if (!tab.view || tab.view.webContents !== wc || wc.isDestroyed()
+    || originOf(wc.getURL()) !== originOf(pageUrl)) return;
+  tab.pwa = appInfo;
+  sendState(ctx);
+}
+
+function pwaMenuItems(ctx, tab) {
+  if (!ctx || ctx.incognito || !tab || !tab.pwa) return [];
+  const installed = pwaApps.some((entry) => entry.id === appIdFor(tab.pwa));
+  return [{
+    label: installed
+      ? `「${tab.pwa.shortName}」をアプリとして開く`
+      : `「${tab.pwa.shortName}」をアプリとして追加`,
+    click: () => { installPwa(ctx, tab).catch(() => {}); },
+  }];
+}
+
+function pwaIconDir() {
+  return path.join(app.getPath('userData'), 'pwa-icons');
+}
+
+async function downloadPwaIcon(ctx, appInfo, id) {
+  const response = await fetchPwaResource(ctx && ctx.session, appInfo.iconUrl, 15000);
+  if (!response.ok) throw new Error(`icon ${response.status}`);
+  const length = Number(response.headers.get('content-length')) || 0;
+  if (length > 2 * 1024 * 1024) throw new Error('icon too large');
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
+    throw new Error('icon size');
+  }
+  const dir = pwaIconDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const ico = icoFromPng(buffer, appInfo.iconSize || 256);
+  if (ico) {
+    // Windows の .lnk 用に .ico、Linux / ウィンドウ用に .png の両方を置く
+    fs.writeFileSync(path.join(dir, `${id}.png`), buffer);
+    fs.writeFileSync(path.join(dir, `${id}.ico`), ico);
+    return `${id}.png`;
+  }
+  const type = String(response.headers.get('content-type') || '').toLowerCase();
+  const ext = type.includes('jpeg') ? 'jpg'
+    : type.includes('webp') ? 'webp'
+      : type.includes('svg') ? 'svg' : '';
+  if (!ext) throw new Error('icon type');
+  const file = `${id}.${ext}`;
+  fs.writeFileSync(path.join(dir, file), buffer);
+  return file;
+}
+
+function pwaLaunchArgs(id) {
+  return app.isPackaged ? [`--app=${id}`] : [app.getAppPath(), `--app=${id}`];
+}
+
+function quoteArg(arg) {
+  return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+}
+
+// ショートカットを作って、作ったパスの一覧を返す。
+// 名前は sanitizeAppName 済み、置き場所は既知のフォルダだけ。
+function createPwaShortcuts(entry) {
+  const name = sanitizeAppName(entry.shortName || entry.name);
+  const args = pwaLaunchArgs(entry.id);
+  const iconPath = entry.iconFile ? path.join(pwaIconDir(), entry.iconFile) : '';
+  const created = [];
+  if (process.platform === 'win32') {
+    const icoPath = path.join(pwaIconDir(), `${entry.id}.ico`);
+    const dirs = [app.getPath('desktop')];
+    try {
+      dirs.push(path.join(
+        app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs',
+      ));
+    } catch { /* appData が取れない環境ではデスクトップだけ */ }
+    for (const dir of dirs) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const linkPath = path.join(dir, `${name}.lnk`);
+        const ok = shell.writeShortcutLink(linkPath, {
+          target: process.execPath,
+          args: args.map(quoteArg).join(' '),
+          description: `${entry.name}（tamago）`,
+          ...(fs.existsSync(icoPath) ? { icon: icoPath, iconIndex: 0 } : {}),
+          appUserModelId: `io.github.iamthe000.tamago.pwa.${entry.id}`,
+        });
+        if (ok) created.push(linkPath);
+      } catch { /* 片方失敗してももう片方は残す */ }
+    }
+    return created;
+  }
+  if (process.platform === 'darwin') {
+    // ~/Applications に最小の .app バンドルを作る（アイコンは未対応）。
+    // 実機未確認のため、失敗しても追加自体は成立させる。
+    try {
+      const bundle = path.join(app.getPath('home'), 'Applications', `${name}.app`);
+      const macosDir = path.join(bundle, 'Contents', 'MacOS');
+      fs.mkdirSync(macosDir, { recursive: true });
+      const plistName = name.replace(/[<>&]/g, '');
+      fs.writeFileSync(path.join(bundle, 'Contents', 'Info.plist'), [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+        '<plist version="1.0"><dict>',
+        `<key>CFBundleName</key><string>${plistName}</string>`,
+        `<key>CFBundleIdentifier</key><string>io.github.iamthe000.tamago.pwa.${entry.id}</string>`,
+        '<key>CFBundleExecutable</key><string>run</string>',
+        '<key>CFBundlePackageType</key><string>APPL</string>',
+        '</dict></plist>',
+        '',
+      ].join('\n'));
+      const script = `#!/bin/sh\nexec ${[process.execPath, ...args].map(quoteArg).join(' ')}\n`;
+      const runPath = path.join(macosDir, 'run');
+      fs.writeFileSync(runPath, script, { mode: 0o755 });
+      created.push(bundle);
+    } catch { /* 上記コメント参照 */ }
+    return created;
+  }
+  // Linux: アプリ一覧（~/.local/share/applications）とデスクトップ
+  const content = desktopEntryContent({
+    name,
+    execPath: process.execPath,
+    args,
+    iconPath: fs.existsSync(iconPath) ? iconPath : '',
+    comment: `${entry.name}（tamago）`,
+  });
+  const targets = [
+    path.join(app.getPath('home'), '.local', 'share', 'applications', `tamago-pwa-${entry.id}.desktop`),
+  ];
+  try {
+    const desktop = app.getPath('desktop');
+    if (desktop && fs.existsSync(desktop)) {
+      targets.push(path.join(desktop, `${name}.desktop`));
+    }
+  } catch { /* デスクトップが無い環境 */ }
+  for (const target of targets) {
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, { mode: 0o755 });
+      created.push(target);
+    } catch { /* 片方失敗しても続行 */ }
+  }
+  return created;
+}
+
+async function installPwa(ctx, tab) {
+  if (!ctx || ctx.incognito || !tab || !tab.pwa) return;
+  const appInfo = tab.pwa;
+  const id = appIdFor(appInfo);
+  const existing = pwaApps.find((entry) => entry.id === id);
+  if (existing) {
+    openPwaApp(existing.id);
+    return;
+  }
+  const choice = dialog.showMessageBoxSync(ctx.win, {
+    type: 'question',
+    title: 'アプリとして追加',
+    message: `「${appInfo.name}」をアプリとして追加しますか？`,
+    detail: `${appInfo.startUrl}\nデスクトップ／スタートメニューにショートカットを作り、`
+      + 'tamagoの専用ウィンドウで開きます。',
+    buttons: ['追加', 'キャンセル'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (choice !== 0) return;
+  let iconFile = '';
+  try {
+    iconFile = await downloadPwaIcon(ctx, appInfo, id);
+  } catch (error) {
+    diag('pwa-icon-failed', {
+      error: String(error && error.message ? error.message : error).slice(0, 200),
+    });
+  }
+  const entry = {
+    id,
+    name: appInfo.name,
+    shortName: appInfo.shortName,
+    startUrl: appInfo.startUrl,
+    scope: appInfo.scope,
+    display: appInfo.display,
+    themeColor: appInfo.themeColor,
+    backgroundColor: appInfo.backgroundColor,
+    manifestUrl: appInfo.manifestUrl,
+    iconFile,
+    shortcuts: [],
+    createdAt: Date.now(),
+  };
+  entry.shortcuts = createPwaShortcuts(entry);
+  pwaApps = [entry, ...pwaApps.filter((e) => e.id !== id)];
+  savePwaApps();
+  sendDataState(true);
+  for (const c of windows) sendState(c);
+  toast(ctx, entry.shortcuts.length > 0
+    ? `「${entry.shortName}」をアプリとして追加しました`
+    : `「${entry.shortName}」を追加しました（ショートカットは作れませんでした）`);
+}
+
+function removePwaApp(id) {
+  const entry = pwaApps.find((e) => e.id === id);
+  if (!entry) return;
+  const home = app.getPath('home');
+  for (const shortcut of entry.shortcuts || []) {
+    // 保存データが細工されていても、ホーム配下のショートカット以外は消さない
+    const resolved = path.resolve(shortcut);
+    if (!resolved.startsWith(path.resolve(home) + path.sep)) continue;
+    if (!/\.(lnk|desktop|app)$/i.test(resolved)) continue;
+    try {
+      fs.rmSync(resolved, { recursive: true, force: true });
+    } catch { /* 既に消えていればよい */ }
+  }
+  if (entry.iconFile) {
+    for (const file of [entry.iconFile, `${entry.id}.ico`, `${entry.id}.png`]) {
+      try { fs.unlinkSync(path.join(pwaIconDir(), path.basename(file))); } catch { /* 無ければよい */ }
+    }
+  }
+  pwaApps = pwaApps.filter((e) => e.id !== id);
+  savePwaApps();
+  sendDataState(true);
+  for (const c of windows) sendState(c);
+}
+
+// タブバーの無い専用ウィンドウで開く。ログイン状態は通常ウィンドウと共有。
+function openPwaApp(id) {
+  const entry = pwaApps.find((e) => e.id === id);
+  if (!entry) return null;
+  const existing = pwaAppWindows.get(id);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    return existing;
+  }
+  const iconPath = entry.iconFile ? path.join(pwaIconDir(), entry.iconFile) : '';
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 780,
+    minWidth: 480,
+    minHeight: 360,
+    title: entry.name,
+    backgroundColor: entry.backgroundColor || entry.themeColor || settings.bgColor,
+    autoHideMenuBar: true,
+    ...(iconPath && fs.existsSync(iconPath) ? { icon: iconPath } : {}),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-internal.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      plugins: true,
+    },
+  });
+  Menu.setApplicationMenu(null);
+  pwaAppWindows.set(id, win);
+  win.on('closed', () => pwaAppWindows.delete(id));
+  win.on('page-title-updated', (event) => {
+    event.preventDefault();
+    win.setTitle(entry.name);
+  });
+  const inScope = (url) => {
+    try {
+      const target = new URL(url);
+      const start = new URL(entry.startUrl);
+      if (target.origin !== start.origin) return false;
+      if (!entry.scope) return true;
+      return target.href.startsWith(entry.scope);
+    } catch {
+      return false;
+    }
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (inScope(url)) {
+      win.loadURL(url).catch(() => {});
+    } else if (/^https?:/i.test(url)) {
+      // 範囲外は通常のtamagoウィンドウのタブで開く
+      const ctx = [...windows].find((c) => c.win && !c.win.isDestroyed() && !c.incognito);
+      if (ctx) {
+        createTab(ctx, url);
+        ctx.win.focus();
+      } else {
+        createWindow({ initialUrls: [url] });
+      }
+    }
+    return { action: 'deny' };
+  });
+  // 専用ウィンドウでも最低限の操作は効くようにする
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = String(input.key || '').toLowerCase();
+    if (key === 'f5' || ((input.control || input.meta) && key === 'r')) {
+      event.preventDefault();
+      win.webContents.reload();
+    } else if ((input.control || input.meta) && key === 'w') {
+      event.preventDefault();
+      win.close();
+    }
+  });
+  win.loadURL(entry.startUrl).catch(() => {});
+  return win;
 }
 
 const sessionsWithHandlers = new WeakSet();
@@ -4072,6 +4470,9 @@ ipcMain.on('nav:toggle-translate', (event) => withCtx(event, (ctx) => {
 ipcMain.on('nav:toggle-reader', (event) => withCtx(event, (ctx) => {
   toggleReader(ctx, ctx.tabs.get(ctx.activeTabId)).catch(() => {});
 }));
+ipcMain.on('nav:install-pwa', (event) => withCtx(event, (ctx) => {
+  installPwa(ctx, ctx.tabs.get(ctx.activeTabId)).catch(() => {});
+}));
 ipcMain.handle('import:bookmarks', (event) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return { ok: false };
   return importBookmarks(ctxFromSender(event.sender));
@@ -4393,7 +4794,7 @@ function internalCtxFromSender(event) {
 // ホストごとに使える内部APIを絞る。typing / newtab / error / 未知ホストに
 // 設定変更や履歴全消去の権限は渡さない。
 const INTERNAL_API_ALLOW = {
-  settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open', 'pickExtension', 'setExtensionEnabled', 'removeExtension', 'openExtensionPopup', 'setExtensionPinned', 'importBookmarks', 'importPasswords', 'removePassword'],
+  settings: ['getState', 'updateSettings', 'resetSettings', 'pickDownloadDir', 'clearDownloadDir', 'open', 'pickExtension', 'setExtensionEnabled', 'removeExtension', 'openExtensionPopup', 'setExtensionPinned', 'importBookmarks', 'importPasswords', 'removePassword', 'openPwaApp', 'removePwaApp'],
   reader: ['getState', 'updateSettings', 'open'],
   history: ['getState', 'open', 'removeHistory', 'clearHistory'],
   bookmarks: ['getState', 'open', 'addBookmark', 'removeBookmark'],
@@ -4465,6 +4866,14 @@ ipcMain.handle('internal:import-passwords', (event) => {
 });
 ipcMain.on('internal:remove-password', (event, id) => {
   if (internalAllowed(event, 'removePassword')) removePassword(id);
+});
+ipcMain.on('internal:open-pwa-app', (event, id) => {
+  const ctx = internalAllowed(event, 'openPwaApp');
+  if (ctx && !ctx.incognito) openPwaApp(String(id || ''));
+});
+ipcMain.on('internal:remove-pwa-app', (event, id) => {
+  const ctx = internalAllowed(event, 'removePwaApp');
+  if (ctx && !ctx.incognito) removePwaApp(String(id || ''));
 });
 ipcMain.on('internal:update-settings', (event, partial) => {
   if (!internalAllowed(event, 'updateSettings')) return;
@@ -4626,6 +5035,8 @@ if (!gotSingleInstanceLock) {
   app.quit();
 }
 app.on('second-instance', (_event, argv) => {
+  const pwaId = appIdFromArgv(argv);
+  if (pwaId && openPwaApp(pwaId)) return;
   const ctx = [...windows].find((c) => c.win && !c.win.isDestroyed() && !c.incognito)
     || [...windows].find((c) => c.win && !c.win.isDestroyed());
   if (ctx) {
@@ -4655,7 +5066,10 @@ app.whenReady().then(async () => {
   setInterval(checkTabSleep, 30 * 1000);
   // ログイン保持（クッキー・localStorage）を定期的にディスクへ。
   setInterval(() => { flushSessionStorage().catch(() => {}); }, 60 * 1000);
-  createWindow({ restore: true, initialUrls: cliUrlsFromArgv(process.argv) });
+  const pwaId = appIdFromArgv(process.argv);
+  if (!(pwaId && openPwaApp(pwaId))) {
+    createWindow({ restore: true, initialUrls: cliUrlsFromArgv(process.argv) });
+  }
   scheduleUpdateChecks();
 });
 

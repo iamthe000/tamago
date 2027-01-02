@@ -357,6 +357,12 @@ function renderTabs(state) {
   readerButton.hidden = !state.canReader;
   readerButton.classList.toggle('active', Boolean(state.readerActive));
   readerButton.title = state.readerActive ? '元のページへ戻る' : 'リーダーモード';
+  const pwaButton = document.getElementById('icon-pwa');
+  pwaButton.hidden = !state.canInstallPwa;
+  pwaButton.classList.toggle('active', Boolean(state.pwaInstalled));
+  pwaButton.title = state.pwaInstalled
+    ? `「${state.pwaName}」をアプリとして開く`
+    : `「${state.pwaName}」をアプリとして追加`;
   translateButton.title = state.translateState === 'busy'
     ? '翻訳しています…'
     : state.translateState === 'on'
@@ -1508,6 +1514,7 @@ document.getElementById('home').addEventListener('click', () => api.home());
 document.getElementById('icon-pip').addEventListener('click', () => api.togglePip());
 document.getElementById('icon-translate').addEventListener('click', () => api.toggleTranslate());
 document.getElementById('icon-reader').addEventListener('click', () => api.toggleReader());
+document.getElementById('icon-pwa').addEventListener('click', () => api.installPwa());
 backButton.addEventListener('click', () => api.back());
 forwardButton.addEventListener('click', () => api.forward());
 reloadButton.addEventListener('click', () => {

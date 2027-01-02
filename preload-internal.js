@@ -31,6 +31,8 @@ if (location.protocol === 'tamago:' && isTopFrame) {
     importBookmarks: () => ipcRenderer.invoke('internal:import-bookmarks'),
     importPasswords: () => ipcRenderer.invoke('internal:import-passwords'),
     removePassword: (id) => ipcRenderer.send('internal:remove-password', id),
+    openPwaApp: (id) => ipcRenderer.send('internal:open-pwa-app', id),
+    removePwaApp: (id) => ipcRenderer.send('internal:remove-pwa-app', id),
     setExtensionEnabled: (extPath, enabled) => ipcRenderer.send('internal:set-extension-enabled', extPath, Boolean(enabled)),
     removeExtension: (extPath) => ipcRenderer.send('internal:remove-extension', extPath),
     openExtensionPopup: (extPath) => ipcRenderer.send('internal:open-extension-popup', extPath),
