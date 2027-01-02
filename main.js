@@ -174,8 +174,6 @@ const DEFAULT_SETTINGS = {
   extensionsInIncognito: false,
   // Chromeウェブストアの詳細ページに「tamago対応」判定バッジを出す。既定オン
   webstoreBadge: true,
-  // GitHub Issueに引き継ぐクラッシュ報告機能の状態。
-  crashReports: false,
   // 内蔵翻訳の翻訳先言語。既定は日本語
   translateLang: 'ja',
   // リーダーモード。既定は横書き、明暗はテーマ追従（auto）
@@ -237,7 +235,6 @@ function sanitizeSettings(raw) {
   out.showTabPinIndicator = Boolean(src.showTabPinIndicator);
   out.extensionsInIncognito = Boolean(src.extensionsInIncognito);
   out.webstoreBadge = src.webstoreBadge !== false;
-  out.crashReports = Boolean(src.crashReports);
   out.translateLang = sanitizeTranslateLang(src.translateLang);
   out.readerVertical = Boolean(src.readerVertical);
   out.readerTheme = ['auto', 'light', 'dark'].includes(src.readerTheme) ? src.readerTheme : 'auto';
@@ -900,7 +897,9 @@ function switchWorkspace(ctx, delta) {
   const total = max + 1;
   const next = (ctx.workspace || 0) + (Number(delta) || 0);
   ctx.workspace = ((next % total) + total) % total;
-  const first = [...ctx.tabs.values()].find((tab) => (tab.workspace || 0) === ctx.workspace);
+  const inWorkspace = [...ctx.tabs.values()]
+    .filter((tab) => (tab.workspace || 0) === ctx.workspace);
+  const first = inWorkspace.find((tab) => isTabVisible(ctx, tab)) || inWorkspace[0];
   if (first) activateTab(ctx, first.id);
   sendState(ctx);
 }
@@ -1657,9 +1656,29 @@ function attachActiveView(ctx) {
   }
 }
 
+// サイドバーに出ているタブか（現在のワークスペースで、折りたたまれた
+// グループの中ではない）。タブ切替・一括で閉じる・並び替え等は
+// 隠れているタブを巻き込まないよう、この判定を通す。
+function isTabVisible(ctx, tab) {
+  return (tab.workspace || 0) === (ctx.workspace || 0)
+    && !(tab.groupId && tab.groupCollapsed);
+}
+
+function visibleTabs(ctx) {
+  return [...ctx.tabs.values()].filter((tab) => isTabVisible(ctx, tab));
+}
+
 function activateTab(ctx, id) {
   const tab = ctx.tabs.get(id);
   if (!tab || !ctx.win) return;
+  // アクティブタブがサイドバーに出ていない状態を作らない。
+  // ワークスペースを合わせ、折りたたまれたグループなら展開する。
+  ctx.workspace = tab.workspace || 0;
+  if (tab.groupId && tab.groupCollapsed) {
+    for (const item of ctx.tabs.values()) {
+      if (item.groupId === tab.groupId) item.groupCollapsed = false;
+    }
+  }
   if (ctx.htmlFullscreenTabId !== null && ctx.htmlFullscreenTabId !== id) {
     requestExitHtmlFullscreen(ctx);
   }
@@ -1751,6 +1770,22 @@ function createTab(ctx, url, {
     if (fallback) setTabFavicons(tab, [fallback]);
   }
   ctx.tabs.set(id, tab);
+  if (tab.pinned) {
+    // ピン留めは同じワークスペースのピン留め群の末尾に置く
+    // （複製・閉じたタブ復元でも末尾に飛ばないように）
+    const tabs = [...ctx.tabs.values()].filter((item) => item !== tab);
+    let insertAt = -1;
+    tabs.forEach((item, index) => {
+      if (item.pinned && (item.workspace || 0) === tab.workspace) insertAt = index + 1;
+    });
+    if (insertAt < 0) {
+      const firstInWorkspace = tabs.findIndex(
+        (item) => (item.workspace || 0) === tab.workspace);
+      insertAt = firstInWorkspace < 0 ? tabs.length : firstInWorkspace;
+    }
+    tabs.splice(insertAt, 0, tab);
+    ctx.tabs = new Map(tabs.map((item) => [item.id, item]));
+  }
 
   if (activate) {
     activateTab(ctx, id);
@@ -1769,6 +1804,7 @@ function closeTab(ctx, id) {
   if (!tab || !ctx.win) return;
   const ids = [...ctx.tabs.keys()];
   const index = ids.indexOf(id);
+  const visibleIndex = visibleTabs(ctx).findIndex((item) => item.id === id);
   const wasActive = id === ctx.activeTabId;
 
   if (ctx.htmlFullscreenTabId === id) {
@@ -1778,7 +1814,12 @@ function closeTab(ctx, id) {
   // Ctrl+Shift+T で戻せるよう覚えておく（シークレットでもメモリ上だけ）
   const closedUrl = tab.errorUrl || tab.pendingUrl || tab.url;
   if (closedUrl && !isStartPage(closedUrl)) {
-    ctx.closedTabs.push({ url: closedUrl, title: tab.title, favicons: tab.favicons || [] });
+    ctx.closedTabs.push({
+      url: closedUrl, title: tab.title, favicons: tab.favicons || [],
+      pinned: tab.pinned, groupId: tab.groupId, groupName: tab.groupName,
+      groupCollapsed: tab.groupCollapsed, workspace: tab.workspace,
+      muted: tab.muted, volume: tab.volume,
+    });
     ctx.closedTabs = ctx.closedTabs.slice(-20);
   }
 
@@ -1798,10 +1839,17 @@ function closeTab(ctx, id) {
     return;
   }
   if (wasActive) {
-    const remaining = [...ctx.tabs.keys()];
-    const nextId = remaining[Math.min(index, remaining.length - 1)];
+    // 後継は表示中のタブから選ぶ。表示中が無ければ同じワークスペース、
+    // それも無ければ残りの先頭（activateTab がワークスペースを合わせる）
+    const remainingVisible = visibleTabs(ctx);
+    const remaining = [...ctx.tabs.values()];
+    const sameWorkspace = remaining.filter(
+      (item) => (item.workspace || 0) === (ctx.workspace || 0));
+    const next = remainingVisible.length > 0
+      ? remainingVisible[Math.min(Math.max(visibleIndex, 0), remainingVisible.length - 1)]
+      : (sameWorkspace[0] || remaining[Math.min(index, remaining.length - 1)]);
     ctx.activeTabId = null;
-    activateTab(ctx, nextId);
+    activateTab(ctx, next.id);
   } else {
     sendState(ctx);
     saveSession(ctx);
@@ -1811,13 +1859,25 @@ function closeTab(ctx, id) {
 // ドラッグによる並び替え。タブの並びはMapの挿入順そのものなので、
 // 指定位置へ移した順でMapを組み替える。セッション保存もこの順になる。
 function reorderTab(ctx, id, toIndex) {
-  const tabs = [...ctx.tabs.values()];
-  const fromIndex = tabs.findIndex((tab) => tab.id === id);
-  if (fromIndex < 0) return;
-  const target = Math.max(0, Math.min(tabs.length - 1, Math.round(Number(toIndex) || 0)));
+  // toIndex はサイドバー表示中のタブの中での位置。隠れたタブ
+  // （他ワークスペース／折りたたみグループ）の相対順は変えない。
+  const moved = ctx.tabs.get(id);
+  if (!moved || !isTabVisible(ctx, moved)) return;
+  const visible = visibleTabs(ctx);
+  const fromIndex = visible.findIndex((tab) => tab.id === id);
+  const target = Math.max(0, Math.min(visible.length - 1, Math.round(Number(toIndex) || 0)));
   if (target === fromIndex) return;
-  const [moved] = tabs.splice(fromIndex, 1);
-  tabs.splice(target, 0, moved);
+  const tabs = [...ctx.tabs.values()].filter((tab) => tab !== moved);
+  const visibleWithout = visible.filter((tab) => tab !== moved);
+  const reference = visibleWithout[target] || null;
+  if (reference) {
+    tabs.splice(tabs.indexOf(reference), 0, moved);
+  } else if (visibleWithout.length > 0) {
+    const last = visibleWithout[visibleWithout.length - 1];
+    tabs.splice(tabs.indexOf(last) + 1, 0, moved);
+  } else {
+    tabs.push(moved);
+  }
   ctx.tabs = new Map(tabs.map((tab) => [tab.id, tab]));
   sendState(ctx);
   saveSession(ctx);
@@ -1874,14 +1934,31 @@ function toggleTabGroup(ctx, tab) {
   for (const item of ctx.tabs.values()) {
     if (item.groupId === tab.groupId) item.groupCollapsed = collapsed;
   }
+  if (collapsed) {
+    // アクティブタブを隠す場合は、表示中の別タブへ移る
+    // （表示中が他に無ければそのまま。activateTab で展開し直さない）
+    const active = ctx.tabs.get(ctx.activeTabId);
+    if (active && !isTabVisible(ctx, active)) {
+      const next = visibleTabs(ctx)[0];
+      if (next) {
+        activateTab(ctx, next.id);
+        return;
+      }
+    }
+  }
   sendState(ctx);
   saveSession(ctx);
 }
 
 function cycleTab(ctx, delta) {
-  const ids = [...ctx.tabs.keys()];
-  if (ids.length < 2) return;
+  const ids = visibleTabs(ctx).map((tab) => tab.id);
+  if (ids.length < 1) return;
   const index = ids.indexOf(ctx.activeTabId);
+  if (index < 0) {
+    activateTab(ctx, delta < 0 ? ids[ids.length - 1] : ids[0]);
+    return;
+  }
+  if (ids.length < 2) return;
   activateTab(ctx, ids[(index + delta + ids.length) % ids.length]);
 }
 
@@ -2027,7 +2104,14 @@ function attachShortcuts(ctx, wc) {
     } else if (mod && input.shift && key === 't') {
       event.preventDefault();
       const closed = ctx.closedTabs.pop();
-      if (closed) createTab(ctx, closed.url, { title: closed.title, favicons: closed.favicons });
+      if (closed) {
+        createTab(ctx, closed.url, {
+          title: closed.title, favicons: closed.favicons,
+          pinned: closed.pinned, groupId: closed.groupId,
+          groupName: closed.groupName, groupCollapsed: closed.groupCollapsed,
+          workspace: closed.workspace, muted: closed.muted, volume: closed.volume,
+        });
+      }
     } else if (mod && key === 'n') {
       event.preventDefault();
       createWindow({});
@@ -2097,7 +2181,7 @@ function attachShortcuts(ctx, wc) {
       switchWorkspace(ctx, key === 'pageup' ? -1 : 1);
     } else if (mod && /^[1-9]$/.test(key)) {
       event.preventDefault();
-      const ids = [...ctx.tabs.keys()];
+      const ids = visibleTabs(ctx).map((tab) => tab.id);
       const target = key === '9' ? ids[ids.length - 1] : ids[Number(key) - 1];
       if (target !== undefined) activateTab(ctx, target);
     } else if (key === 'f12' || (mod && input.shift && key === 'i')) {
@@ -2189,6 +2273,17 @@ function uniquePathInDirectory(dir, filename) {
   return candidate;
 }
 
+// 保存ダイアログでユーザーが選んだパスをそのまま使う（既存ファイルへの
+// 上書き確認はダイアログ側で済んでいるので、勝手に (1) を付けない）。
+// ただし進行中のダウンロードが同じパスを予約している場合だけずらす。
+function reserveChosenPath(savePath) {
+  if (reservedDownloadPaths.has(savePath)) {
+    return uniquePathInDirectory(path.dirname(savePath), path.basename(savePath));
+  }
+  reservedDownloadPaths.add(savePath);
+  return savePath;
+}
+
 function uniqueDownloadPath(filename) {
   return uniquePathInDirectory(downloadDirectory(), filename);
 }
@@ -2219,7 +2314,7 @@ function chooseCapturePath(ctx, filename, kind) {
     } catch {
       return uniqueDownloadPath(filename);
     }
-    return uniquePathInDirectory(dir, path.basename(savePath));
+    return reserveChosenPath(savePath);
   }
   return uniqueDownloadPath(filename);
 }
@@ -2261,6 +2356,7 @@ async function savePageCapture(ctx, tab, kind) {
   const savePath = chooseCapturePath(ctx, filename, kind);
   if (!savePath) return; // 保存ダイアログでキャンセル
   tab.capturing = true;
+  let writeStarted = false;
   try {
     let buffer;
     if (kind === 'pdf') {
@@ -2273,6 +2369,7 @@ async function savePageCapture(ctx, tab, kind) {
       buffer = image.toPNG();
     }
     if (!buffer || buffer.length === 0) throw new Error('empty capture');
+    writeStarted = true;
     await fs.promises.writeFile(savePath, buffer);
     recordCaptureDownload(ctx, tab, savePath, buffer.length);
   } catch (error) {
@@ -2280,7 +2377,10 @@ async function savePageCapture(ctx, tab, kind) {
       kind,
       error: String(error && error.message ? error.message : error).slice(0, 200),
     });
-    try { await fs.promises.unlink(savePath); } catch { /* 部分ファイルが無ければよい */ }
+    // 上書き先に選ばれた既存ファイルを、生成失敗で消さない
+    if (writeStarted) {
+      try { await fs.promises.unlink(savePath); } catch { /* 部分ファイルが無ければよい */ }
+    }
     toast(ctx, kind === 'pdf' ? 'PDFとして保存できませんでした' : 'スクリーンショットを保存できませんでした');
   } finally {
     tab.capturing = false;
@@ -2786,9 +2886,11 @@ function setupSessionHandlers(ses, fixedCtx) {
       // ファイル名を設定できるようにする設定がオンのときだけダイアログを出す。
       // ファイル名の編集が主眼で、保存先フォルダの変更も同じダイアログでできる。
       // キャンセルしたらダウンロードしない。
+      // 既定名の提示では予約しない（予約すると自分の予約とぶつかって
+      // 常に (1) 付きになり、キャンセル時にも予約が残る）
       savePath = dialog.showSaveDialogSync(ctx.win, {
         title: 'ファイル名を設定して保存',
-        defaultPath: uniqueDownloadPath(filename),
+        defaultPath: path.join(downloadDirectory(), sanitizeDownloadFilename(filename)),
         buttonLabel: '保存',
       });
       if (!savePath) {
@@ -2804,13 +2906,9 @@ function setupSessionHandlers(ses, fixedCtx) {
       }
       const dir = path.dirname(savePath);
       savePath = path.join(dir, sanitizeDownloadFilename(savePath));
-      if (reservedDownloadPaths.has(savePath)) {
-        savePath = uniqueDownloadPath(path.basename(savePath));
-      } else {
-        reservedDownloadPaths.add(savePath);
-      }
       try {
         fs.mkdirSync(dir, { recursive: true });
+        savePath = reserveChosenPath(savePath);
       } catch {
         savePath = uniqueDownloadPath(filename);
       }
@@ -3943,21 +4041,26 @@ async function tabContextAction(ctx, id, action) {
     try { await ses.clearCache(); } catch { /* 消せなくても再読み込みはする */ }
     if (ctx.tabs.has(id)) reloadTab(ctx, tab, { ignoreCache: true });
   } else if (action === 'close-others') {
-    // 右クリックしたタブ以外をすべて閉じる（休止中も対象）。
+    // 表示中のタブのうち、右クリックしたタブ以外を閉じる（休止中も対象）。
+    // 他ワークスペース／折りたたみグループのタブは巻き込まない。
     // 閉じたタブは Ctrl+Shift+T で戻せるよう closeTab 経由にする
-    for (const otherId of [...ctx.tabs.keys()]) {
-      if (otherId !== id) closeTab(ctx, otherId);
+    for (const other of visibleTabs(ctx)) {
+      if (other.id !== id) closeTab(ctx, other.id);
     }
     if (ctx.tabs.has(id)) activateTab(ctx, id);
   } else if (action === 'close-left' || action === 'close-right') {
-    const ids = [...ctx.tabs.keys()];
+    const ids = visibleTabs(ctx).map((item) => item.id);
     const index = ids.indexOf(id);
-    const targets = action === 'close-left' ? ids.slice(0, index) : ids.slice(index + 1);
-    for (const otherId of targets) closeTab(ctx, otherId);
+    if (index >= 0) {
+      const targets = action === 'close-left' ? ids.slice(0, index) : ids.slice(index + 1);
+      for (const otherId of targets) closeTab(ctx, otherId);
+    }
   } else if (action === 'duplicate') {
     createTab(ctx, tab.errorUrl || tab.pendingUrl || tab.url, {
       title: tab.title, favicon: tab.favicon, favicons: tab.favicons,
-      muted: tab.muted, volume: tab.volume,
+      muted: tab.muted, volume: tab.volume, pinned: tab.pinned,
+      groupId: tab.groupId, groupName: tab.groupName,
+      groupCollapsed: tab.groupCollapsed, workspace: tab.workspace,
     });
   } else if (action === 'mute') {
     setTabMuted(ctx, tab, !tab.muted);
@@ -4028,7 +4131,7 @@ ipcMain.on('ui:ready', (event) => withCtx(event, (ctx) => {
   sendDataStateTo(ctx);
   sendMaximized(ctx);
   sendFullscreenUi(ctx);
-  if (process.env.TAMAGO_E2E === '1' && !e2eReadyReported) {
+  if (!app.isPackaged && process.env.TAMAGO_E2E === '1' && !e2eReadyReported) {
     e2eReadyReported = true;
     console.log('[tamago-e2e] ui-ready');
     setTimeout(() => app.quit(), 100);
@@ -4061,13 +4164,6 @@ ipcMain.on('ui:sidebar-overlay-ready', (event) => withCtx(event, (ctx) => {
   sendSidebarOverlayInit(ctx);
 }));
 ipcMain.on('workspace:cycle', (event, delta) => withCtx(event, (ctx) => switchWorkspace(ctx, delta)));
-
-ipcMain.on('tab:audio-muted', (event, muted) => {
-  for (const ctx of windows) {
-    const tab = [...ctx.tabs.values()].find((t) => t.view && t.view.webContents === event.sender);
-    if (tab) { setTabMuted(ctx, tab, muted); return; }
-  }
-});
 
 ipcMain.on('window:minimize', (event) => withCtx(event, (ctx) => ctx.win.minimize()));
 ipcMain.on('window:toggle-maximize', (event) => withCtx(event, (ctx) => toggleMaximize(ctx)));
@@ -4472,6 +4568,12 @@ ipcMain.on('nav:toggle-reader', (event) => withCtx(event, (ctx) => {
 }));
 ipcMain.on('nav:install-pwa', (event) => withCtx(event, (ctx) => {
   installPwa(ctx, ctx.tabs.get(ctx.activeTabId)).catch(() => {});
+}));
+ipcMain.on('pwa:open-app', (event, id) => withCtx(event, (ctx) => {
+  if (!ctx.incognito) openPwaApp(String(id || ''));
+}));
+ipcMain.on('pwa:remove-app', (event, id) => withCtx(event, (ctx) => {
+  if (!ctx.incognito) removePwaApp(String(id || ''));
 }));
 ipcMain.handle('import:bookmarks', (event) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return { ok: false };
@@ -4990,6 +5092,11 @@ ipcMain.on('internal:download-clear-finished', (event) => {
   }
   sendDataState(true);
 });
+ipcMain.on('internal:open-crash-issue', (event) => {
+  if (internalAllowed(event, 'openCrashIssue') && crashReporterHost) {
+    shell.openExternal(crashReporterHost.issueUrl()).catch(() => {});
+  }
+});
 ipcMain.on('internal:check-update', (event) => {
   if (internalAllowed(event, 'checkUpdate')) checkForUpdates();
 });
@@ -5052,7 +5159,7 @@ app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   configureWebAuthnIfAvailable();
   loadData();
-  crashReporterHost = createCrashReporter({ app, getSettings: () => settings, diag });
+  crashReporterHost = createCrashReporter({ app, diag });
   crashReporterHost.start();
   setupSessionHandlers(session.defaultSession, null);
   ensureChromeExtensions(session.defaultSession);

@@ -43,7 +43,7 @@ const PANEL_TITLES = {
 let lastActiveId = null;
 let currentUrl = '';
 let addressDirty = false;
-let dataState = { settings: {}, bookmarks: [], history: [], downloads: [], extensions: [], incognito: false };
+let dataState = { settings: {}, bookmarks: [], history: [], downloads: [], extensions: [], passwords: [], pwaApps: [], incognito: false };
 let openPanelName = null;
 let sidebarCollapsed = false;
 let startSidebarCollapsedSetting = false;
@@ -1322,6 +1322,39 @@ function renderPasswords() {
     list.appendChild(li);
   }
 }
+function renderPwaApps() {
+  const list = document.getElementById('pwa-list');
+  if (!list) return;
+  list.replaceChildren();
+  for (const entry of dataState.pwaApps || []) {
+    const li = document.createElement('li');
+    li.className = 'list-item';
+    const main = document.createElement('div');
+    main.className = 'list-item-main';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'list-item-title';
+    titleEl.textContent = entry.name;
+    const subEl = document.createElement('div');
+    subEl.className = 'list-item-sub';
+    subEl.textContent = entry.startUrl;
+    subEl.title = subEl.textContent;
+    const actions = document.createElement('div');
+    actions.className = 'download-actions';
+    const openButton = document.createElement('button');
+    openButton.type = 'button';
+    openButton.textContent = '開く';
+    openButton.addEventListener('click', () => api.openPwaApp(entry.id));
+    actions.appendChild(openButton);
+    main.append(titleEl, subEl, actions);
+    const del = document.createElement('button');
+    del.className = 'list-item-delete';
+    del.innerHTML = CLOSE_ICON;
+    del.title = '削除';
+    del.addEventListener('click', () => api.removePwaApp(entry.id));
+    li.append(main, del);
+    list.appendChild(li);
+  }
+}
 document.getElementById('setting-crash-issue').addEventListener('click', () => {
   api.openCrashIssue();
 });
@@ -1454,6 +1487,7 @@ api.onDataState((state) => {
   renderIfChanged('settings', state.settings, renderSettings);
   renderIfChanged('extensions', state.extensions, renderExtensions);
   renderIfChanged('passwords', state.passwords, renderPasswords);
+  renderIfChanged('pwaApps', state.pwaApps, renderPwaApps);
   if (document.body.classList.contains('booting')) {
     // 起動時だけ、トップバーがコンテンツパネルの下から滑り出てくる。
     // アニメーション設定オフのときは最初から定位置に出す。
