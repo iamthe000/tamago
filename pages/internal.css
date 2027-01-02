@@ -276,3 +276,27 @@ body.animations #egg-sunglasses:not([hidden]) {
   body.animations #head-sunglasses:not([hidden]),
   body.animations #egg-sunglasses:not([hidden]) { animation: none; }
 }
+
+/* ブックマークのショートカット割り当て */
+.shortcut-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.shortcut-button, .shortcut-clear {
+  padding: 4px 12px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.shortcut-button.capturing {
+  background: var(--tamago-accent-bg);
+  color: var(--tamago-accent-ink);
+}
+.shortcut-message { color: var(--tamago-link); }
+@media (max-width: 560px) {
+  ul.item-list li { flex-wrap: wrap; }
+  .shortcut-controls { margin-left: auto; }
+}

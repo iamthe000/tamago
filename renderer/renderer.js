@@ -622,7 +622,7 @@ function renderBookmarks() {
   for (const bookmark of dataState.bookmarks) {
     list.appendChild(makeListItem({
       title: bookmark.title || bookmark.url,
-      sub: bookmark.url,
+      sub: bookmark.shortcut ? `${bookmark.shortcut} · ${bookmark.url}` : bookmark.url,
       onClick: (event) => api.openBookmark(bookmark.id, event.ctrlKey || event.metaKey || event.button === 1),
       onDelete: () => api.removeBookmark(bookmark.id),
       deleteTitle: 'ブックマークを削除',
