@@ -84,6 +84,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   onExtensionPopupClosed: (callback) => ipcRenderer.on('extension-popup:closed', () => callback()),
   toggleTranslate: () => ipcRenderer.send('nav:toggle-translate'),
   toggleReader: () => ipcRenderer.send('nav:toggle-reader'),
+  installPwa: () => ipcRenderer.send('nav:install-pwa'),
   importBookmarks: () => ipcRenderer.invoke('import:bookmarks'),
   importPasswords: () => ipcRenderer.invoke('import:passwords'),
   removePassword: (id) => ipcRenderer.send('passwords:remove', id),

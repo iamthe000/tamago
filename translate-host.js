@@ -297,6 +297,14 @@ function createTranslateHost(deps) {
         template.push(...captureItems);
       }
     }
+    // PWAとして追加できるページだけ（シークレットでは出ない）
+    if (typeof deps.pwaMenuItems === 'function') {
+      const pwaItems = deps.pwaMenuItems(ctx, tab);
+      if (pwaItems.length > 0) {
+        if (template.length > 0) template.push({ type: 'separator' });
+        template.push(...pwaItems);
+      }
+    }
     // chrome.contextMenus で拡張が登録した項目も足す
     if (typeof deps.chromeContextMenuItems === 'function') {
       const extItems = deps.chromeContextMenuItems(ctx, tab, params);

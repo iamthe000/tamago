@@ -609,6 +609,43 @@ function renderSettings() {
     'トップバーの本のボタンか右クリックから、本文だけを読みやすく表示します。'
     + 'リーダー画面でも縦書きと明暗を切り替えられます。'));
 
+  box.appendChild(el('h2', '', 'アプリ（PWA）'));
+  box.appendChild(el('p', 'note',
+    'アプリとして追加できるサイトでは、トップバーに「＋」のボタンが出ます。'
+    + '追加するとデスクトップ／スタートメニューにショートカットを作り、'
+    + 'タブバーの無い専用ウィンドウで開きます。削除するとショートカットも消えます。'
+    + 'シークレットウィンドウでは追加できません。'));
+  const pwaList = el('ul', 'item-list');
+  const pwaEntries = Array.isArray(state.pwaApps) ? state.pwaApps : [];
+  if (pwaEntries.length === 0) {
+    pwaList.appendChild(el('li', 'empty', '追加したアプリはありません'));
+  }
+  for (const entry of pwaEntries) {
+    const li = el('li');
+    const main = el('div', 'item-main');
+    main.append(
+      el('div', 'item-title', entry.name),
+      el('div', 'item-url', entry.startUrl),
+    );
+    const openButton = el('button', 'pill-button', '開く');
+    openButton.type = 'button';
+    openButton.addEventListener('click', () => {
+      window.tamagoAPI.openPwaApp(entry.id);
+    });
+    main.appendChild(openButton);
+    const remove = el('button', 'icon-button');
+    remove.type = 'button';
+    remove.title = '削除';
+    remove.setAttribute('aria-label', '削除');
+    remove.appendChild(trashIcon());
+    remove.addEventListener('click', () => {
+      window.tamagoAPI.removePwaApp(entry.id);
+    });
+    li.append(main, remove);
+    pwaList.appendChild(li);
+  }
+  box.appendChild(pwaList);
+
   box.appendChild(el('h2', '', 'アップデート'));
   const autoRow = el('label', 'check-row');
   const auto = el('input');
@@ -997,7 +1034,12 @@ function restoreInputs(captured) {
 function relevantSlice(s) {
   if (!s) return '';
   const slice = { incognito: s.incognito };
-  if (route === 'settings') { slice.settings = s.settings; slice.extensions = s.extensions; }
+  if (route === 'settings') {
+    slice.settings = s.settings;
+    slice.extensions = s.extensions;
+    slice.passwords = s.passwords;
+    slice.pwaApps = s.pwaApps;
+  }
   else if (route === 'history') slice.history = s.history;
   else if (route === 'bookmarks') slice.bookmarks = s.bookmarks;
   else if (route === 'downloads') slice.downloads = s.downloads;
