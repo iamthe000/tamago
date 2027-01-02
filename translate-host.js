@@ -2,7 +2,7 @@
 // main.js 側の状態・関数は deps（host）経由で受け取る。
 const path = require('path');
 const { WebContentsView, Menu, clipboard } = require('electron');
-const { sanitizeTranslateLang, translateLangLabel, chunkTexts, joinBatch, splitBatch, parseGtxResponse, gtxUrl, parseMyMemoryResponse, myMemoryUrl, guessSourceLang, COLLECT_TEXT_SOURCE, applyTranslationsSource, RESTORE_TEXT_SOURCE } = require('./translate');
+const { translateLangLabel, chunkTexts, joinBatch, splitBatch, parseGtxResponse, gtxUrl, parseMyMemoryResponse, myMemoryUrl, guessSourceLang, COLLECT_TEXT_SOURCE, applyTranslationsSource, RESTORE_TEXT_SOURCE } = require('./translate');
 
 function createTranslateHost(deps) {
   const {

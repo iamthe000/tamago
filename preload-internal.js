@@ -32,6 +32,7 @@ if (location.protocol === 'tamago:' && isTopFrame) {
     importPasswords: () => ipcRenderer.invoke('internal:import-passwords'),
     removePassword: (id) => ipcRenderer.send('internal:remove-password', id),
     openPwaApp: (id) => ipcRenderer.send('internal:open-pwa-app', id),
+    openCrashIssue: () => ipcRenderer.send('internal:open-crash-issue'),
     removePwaApp: (id) => ipcRenderer.send('internal:remove-pwa-app', id),
     setExtensionEnabled: (extPath, enabled) => ipcRenderer.send('internal:set-extension-enabled', extPath, Boolean(enabled)),
     removeExtension: (extPath) => ipcRenderer.send('internal:remove-extension', extPath),

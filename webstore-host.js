@@ -2,7 +2,7 @@
 // main.js 側の状態・関数は deps（host）経由で受け取る。
 const fs = require('fs');
 const path = require('path');
-const { assessManifest, isValidExtensionId, webstoreDetailId, crxZipOffset, readZipEntries, extractZipEntry, isSafeEntryName } = require('./webstore');
+const { assessManifest, isValidExtensionId, crxZipOffset, readZipEntries, extractZipEntry, isSafeEntryName } = require('./webstore');
 
 function createWebstoreHost(deps) {
   const { app, getExtensions, saveExtensions, windows } = deps;

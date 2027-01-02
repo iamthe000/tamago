@@ -7,7 +7,7 @@ const os = require('os');
 
 const ISSUE_URL = 'https://github.com/iamthe000/tamago/issues/new';
 
-function createCrashReporter({ app, getSettings, diag }) {
+function createCrashReporter({ app, diag }) {
   let started = false;
 
   function start() {
@@ -26,28 +26,11 @@ function createCrashReporter({ app, getSettings, diag }) {
           arch: process.arch,
         },
       });
-      diag('crash-reporter-started', {
-        configured: true,
-        enabled: false,
-      });
+      diag('crash-reporter-started', { uploadToServer: false });
     } catch (error) {
       diag('crash-reporter-start-failed', {
         error: String(error && error.message ? error.message : error).slice(0, 200),
       });
-    }
-  }
-
-  function setEnabled(enabled) {
-    if (!started) start();
-    try {
-      // GitHub Issues is a user-confirmed handoff, never a background upload.
-      crashReporter.setUploadToServer(false);
-      return Boolean(enabled);
-    } catch (error) {
-      diag('crash-reporter-toggle-failed', {
-        error: String(error && error.message ? error.message : error).slice(0, 200),
-      });
-      return false;
     }
   }
 
@@ -79,7 +62,7 @@ function createCrashReporter({ app, getSettings, diag }) {
     return `${ISSUE_URL}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
   }
 
-  return { start, setEnabled, issueUrl, configured: () => true };
+  return { start, issueUrl };
 }
 
 module.exports = { createCrashReporter };

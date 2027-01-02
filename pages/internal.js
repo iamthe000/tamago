@@ -382,6 +382,28 @@ function renderSettings() {
   box.appendChild(startCollapsedRow);
   box.appendChild(el('p', 'note',
     'オンにすると、新しいウィンドウを開いたときから縦タブがアイコン列に折りたたまれた状態で始まります。手動で開閉してもこの設定は変わりません。'));
+  const audioIndicatorRow = el('label', 'check-row');
+  const audioIndicator = el('input');
+  audioIndicator.type = 'checkbox';
+  audioIndicator.checked = Boolean(s.showTabAudioIndicator);
+  audioIndicator.addEventListener('change', () => {
+    updateSettingsNow({ showTabAudioIndicator: audioIndicator.checked });
+  });
+  audioIndicatorRow.append(audioIndicator,
+    el('span', '', 'タブ右側にミュート／音声マークを表示'));
+  box.appendChild(audioIndicatorRow);
+  const pinIndicatorRow = el('label', 'check-row');
+  const pinIndicator = el('input');
+  pinIndicator.type = 'checkbox';
+  pinIndicator.checked = Boolean(s.showTabPinIndicator);
+  pinIndicator.addEventListener('change', () => {
+    updateSettingsNow({ showTabPinIndicator: pinIndicator.checked });
+  });
+  pinIndicatorRow.append(pinIndicator,
+    el('span', '', 'タブ右側にピン留めマークを表示'));
+  box.appendChild(pinIndicatorRow);
+  box.appendChild(el('p', 'note',
+    'オフでも右クリックメニューからミュート・ピン留めを操作できます。'));
 
   box.appendChild(el('h2', '', 'アドレスバー'));
   const suggestRow = el('label', 'check-row');
@@ -396,8 +418,9 @@ function renderSettings() {
 
   box.appendChild(el('h2', '', '拡張機能'));
   box.appendChild(el('p', 'note',
-    'Chrome拡張は、展開済みフォルダ（manifest.jsonのあるフォルダ）だけ読み込めます。'
-    + 'Chromeウェブストアから直接インストールはできません。対応APIはElectron標準＋'
+    'Chrome拡張は、展開済みフォルダ（manifest.jsonのあるフォルダ）を選んで読み込むか、'
+    + 'Chromeウェブストアの詳細ページに出る判定バッジの「tamagoに追加」から追加できます'
+    + '（ストアの通常のインストールボタンでは追加できません）。対応APIはElectron標準＋'
     + 'electron-chrome-extensionsによる補完（tabs、windows、contextMenus、action、cookies、notifications等。Manifest V3にも対応）ですが、'
     + 'Chrome完全互換ではなく、動かない拡張もあります。'
     + '一覧で「バーに固定」した拡張はトップバー右側にアイコンが出て、'
@@ -656,6 +679,16 @@ function renderSettings() {
   box.appendChild(autoRow);
   box.appendChild(el('p', 'note',
     'インストーラー版だけの機能です。新版は自動でダウンロードし、再起動はボタンを押したときだけ行います。状態の確認と手動チェックは tamago://about から。'));
+
+  box.appendChild(el('h2', '', 'クラッシュ報告'));
+  const crashIssue = el('button', 'pill-button', 'GitHub Issueを作成する');
+  crashIssue.type = 'button';
+  crashIssue.addEventListener('click', () => {
+    window.tamagoAPI.openCrashIssue();
+  });
+  box.appendChild(crashIssue);
+  box.appendChild(el('p', 'note',
+    '匿名情報だけを入力済みのGitHub Issue画面へ引き継ぎます。閲覧URLやクラッシュダンプは自動送信せず、投稿前に内容を編集できます。'));
 
   box.appendChild(el('h2', '', '初期化'));
   const reset = el('button', 'pill-button', '設定を初期化する');

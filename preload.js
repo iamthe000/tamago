@@ -85,6 +85,8 @@ contextBridge.exposeInMainWorld('browserAPI', {
   toggleTranslate: () => ipcRenderer.send('nav:toggle-translate'),
   toggleReader: () => ipcRenderer.send('nav:toggle-reader'),
   installPwa: () => ipcRenderer.send('nav:install-pwa'),
+  openPwaApp: (id) => ipcRenderer.send('pwa:open-app', id),
+  removePwaApp: (id) => ipcRenderer.send('pwa:remove-app', id),
   importBookmarks: () => ipcRenderer.invoke('import:bookmarks'),
   importPasswords: () => ipcRenderer.invoke('import:passwords'),
   removePassword: (id) => ipcRenderer.send('passwords:remove', id),
