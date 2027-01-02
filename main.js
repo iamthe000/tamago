@@ -30,6 +30,9 @@ const {
   icoFromPng,
   desktopEntryContent,
   isSecurePageUrl,
+  isPwaOpenableUrl,
+  pwaMenuVisible,
+  pwaMenuBounds,
 } = require('./pwa');
 const {
   sidebarOverlayEligible,
@@ -2409,6 +2412,9 @@ function captureMenuItems(ctx, tab) {
 // シークレットでは検出も追加もしない。
 const pwaManifestCache = new Map(); // manifestUrl -> { at, app }
 const pwaAppWindows = new Map(); // id -> BrowserWindow
+// 専用ウィンドウ右上の三点リーダーメニュー（オーバーレイ）。
+// BrowserWindow -> { entry, view, htmlFullscreen, menuOpen, update, closeMenu }
+const pwaMenuOverlays = new Map();
 
 // セッション経由で取る（User-Agent は tamago のまま、ログイン状態も共有）
 function fetchPwaResource(ses, url, timeoutMs = 10000) {
@@ -2682,6 +2688,129 @@ function removePwaApp(id) {
   for (const c of windows) sendState(c);
 }
 
+// 通常（非シークレット）のtamagoウィンドウの新しいタブで開き、前面化する。
+// 開いていなければ通常ウィンドウを新規作成する。専用ウィンドウは閉じない。
+function openUrlInNormalWindow(url) {
+  if (!isPwaOpenableUrl(url)) return false;
+  const candidates = [...windows].filter(
+    (c) => c.win && !c.win.isDestroyed() && !c.incognito,
+  );
+  const ctx = candidates.find((c) => c.win.isFocused()) || candidates[0];
+  if (ctx) {
+    if (ctx.win.isMinimized()) ctx.win.restore();
+    createTab(ctx, url);
+    ctx.win.focus();
+  } else {
+    createWindow({ initialUrls: [url] });
+  }
+  return true;
+}
+
+// 専用ウィンドウ右上に三点リーダーメニューを重ねる（ChromeのPWAと
+// 同じ形）。ウェブストア判定バッジと同じ透明オーバーレイViewで、
+// ページ内容は押し込まない。閉じているときは三点ボタンだけの
+// 大きさに縮め、開いたときは全面に広げて外側クリックを受ける。
+// ページ遷移・リサイズ・最大化に追随し、フルスクリーン中は隠す。
+// メニュー外クリック（全面に広がったオーバーレイで受ける）・Esc・
+// 遷移・ウィンドウ／オーバーレイのblurで閉じる。
+function setupPwaMenu(win, entry) {
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  view.setBackgroundColor('#00000000');
+  const overlayWc = view.webContents;
+  overlayWc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  overlayWc.on('will-navigate', (event, targetUrl) => {
+    if (!targetUrl.startsWith('file://')) event.preventDefault();
+  });
+  const state = { entry, view, htmlFullscreen: false, menuOpen: false };
+  pwaMenuOverlays.set(win, state);
+
+  const update = () => {
+    if (win.isDestroyed() || overlayWc.isDestroyed()) return;
+    const url = win.webContents.isDestroyed()
+      ? '' : (win.webContents.getURL() || entry.startUrl);
+    const visible = pwaMenuVisible({
+      url,
+      fullscreen: win.isFullScreen(),
+      htmlFullscreen: state.htmlFullscreen,
+    });
+    const attached = win.contentView.children.includes(view);
+    if (!visible) {
+      if (state.menuOpen) {
+        state.menuOpen = false;
+        overlayWc.send('pwa-menu:close');
+      }
+      if (attached) win.contentView.removeChildView(view);
+      return;
+    }
+    if (!attached) win.contentView.addChildView(view); // ページより前面へ
+    const [width, height] = win.getContentSize();
+    view.setBounds(pwaMenuBounds(width, height, state.menuOpen));
+  };
+  const closeMenu = () => {
+    if (!state.menuOpen) return;
+    state.menuOpen = false;
+    if (!overlayWc.isDestroyed()) overlayWc.send('pwa-menu:close');
+    update();
+  };
+  state.update = update;
+  state.closeMenu = closeMenu;
+
+  win.on('resize', update);
+  win.on('maximize', update);
+  win.on('unmaximize', update);
+  win.on('restore', update);
+  win.on('enter-full-screen', update);
+  win.on('leave-full-screen', update);
+  win.on('blur', closeMenu);
+  overlayWc.on('blur', closeMenu);
+  const wc = win.webContents;
+  wc.on('enter-html-full-screen', () => { state.htmlFullscreen = true; update(); });
+  wc.on('leave-html-full-screen', () => { state.htmlFullscreen = false; update(); });
+  // 遷移したらメニューは閉じ、三点ボタンは維持する。
+  // 「tamagoで開く」先はその時点の現在URLにする
+  const onNavigate = () => { closeMenu(); update(); };
+  wc.on('did-navigate', onNavigate);
+  wc.on('did-navigate-in-page', onNavigate);
+  wc.on('did-finish-load', update);
+  // Escで閉じる（オーバーレイ側でも拾うが、ページにフォーカスが
+  // ある場合に備えて両方に付ける）
+  const onEscape = (_event, input) => {
+    if (input.type === 'keyDown' && input.key === 'Escape') closeMenu();
+  };
+  wc.on('before-input-event', onEscape);
+  overlayWc.on('before-input-event', onEscape);
+
+  overlayWc.loadFile(path.join(__dirname, 'renderer', 'pwa-menu.html'))
+    .then(update)
+    .catch((error) => {
+      diag('pwa-menu-load-failed', {
+        error: String(error && error.message ? error.message : error).slice(0, 200),
+      });
+    });
+  update();
+  return state;
+}
+
+// IPCの送信元が専用ウィンドウの三点メニューオーバーレイなら
+// [win, state] を返す。それ以外（通常UI・ページ等）は null。
+function pwaMenuOverlayFromEvent(event) {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return null;
+  for (const [win, state] of pwaMenuOverlays) {
+    if (!state.view.webContents.isDestroyed()
+      && state.view.webContents === event.sender) {
+      return [win, state];
+    }
+  }
+  return null;
+}
+
 // タブバーの無い専用ウィンドウで開く。ログイン状態は通常ウィンドウと共有。
 function openPwaApp(id) {
   const entry = pwaApps.find((e) => e.id === id);
@@ -2712,7 +2841,14 @@ function openPwaApp(id) {
   });
   Menu.setApplicationMenu(null);
   pwaAppWindows.set(id, win);
-  win.on('closed', () => pwaAppWindows.delete(id));
+  win.on('closed', () => {
+    pwaAppWindows.delete(id);
+    const overlay = pwaMenuOverlays.get(win);
+    pwaMenuOverlays.delete(win);
+    if (overlay && !overlay.view.webContents.isDestroyed()) {
+      overlay.view.webContents.close();
+    }
+  });
   win.on('page-title-updated', (event) => {
     event.preventDefault();
     win.setTitle(entry.name);
@@ -2733,18 +2869,14 @@ function openPwaApp(id) {
       win.loadURL(url).catch(() => {});
     } else if (/^https?:/i.test(url)) {
       // 範囲外は通常のtamagoウィンドウのタブで開く
-      const ctx = [...windows].find((c) => c.win && !c.win.isDestroyed() && !c.incognito);
-      if (ctx) {
-        createTab(ctx, url);
-        ctx.win.focus();
-      } else {
-        createWindow({ initialUrls: [url] });
-      }
+      openUrlInNormalWindow(url);
     }
     return { action: 'deny' };
   });
-  // 専用ウィンドウでも最低限の操作は効くようにする
-  win.webContents.on('before-input-event', (event, input) => {
+  // 専用ウィンドウでも最低限の操作は効くようにする。
+  // 三点メニューにフォーカスがあるときも同じ操作が効くよう、
+  // オーバーレイ側にも付ける
+  const onBeforeInput = (event, input) => {
     if (input.type !== 'keyDown') return;
     const key = String(input.key || '').toLowerCase();
     if (key === 'f5' || ((input.control || input.meta) && key === 'r')) {
@@ -2754,7 +2886,10 @@ function openPwaApp(id) {
       event.preventDefault();
       win.close();
     }
-  });
+  };
+  win.webContents.on('before-input-event', onBeforeInput);
+  const overlay = setupPwaMenu(win, entry);
+  overlay.view.webContents.on('before-input-event', onBeforeInput);
   win.loadURL(entry.startUrl).catch(() => {});
   return win;
 }
@@ -4575,6 +4710,32 @@ ipcMain.on('pwa:open-app', (event, id) => withCtx(event, (ctx) => {
 ipcMain.on('pwa:remove-app', (event, id) => withCtx(event, (ctx) => {
   if (!ctx.incognito) removePwaApp(String(id || ''));
 }));
+// 専用ウィンドウ右上の三点リーダーメニュー。送信元がその専用
+// ウィンドウのオーバーレイである場合だけ受ける。URLはレンダラーから
+// 受け取らず、専用ウィンドウの現在のURLをそのまま使う。
+// 「tamagoで開く」でも専用ウィンドウは閉じない
+ipcMain.on('ui:pwa-menu-state', (event, open) => {
+  const found = pwaMenuOverlayFromEvent(event);
+  if (!found) return;
+  const [, state] = found;
+  state.menuOpen = Boolean(open);
+  state.update();
+});
+ipcMain.on('ui:pwa-menu-action', (event, action) => {
+  const found = pwaMenuOverlayFromEvent(event);
+  if (!found) return;
+  const [win, state] = found;
+  state.closeMenu();
+  if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+  const url = win.webContents.getURL() || state.entry.startUrl;
+  if (action === 'open-in-tamago') {
+    openUrlInNormalWindow(url);
+  } else if (action === 'reload') {
+    win.webContents.reload();
+  } else if (action === 'copy-url' && isPwaOpenableUrl(url)) {
+    clipboard.writeText(url);
+  }
+});
 ipcMain.handle('import:bookmarks', (event) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return { ok: false };
   return importBookmarks(ctxFromSender(event.sender));

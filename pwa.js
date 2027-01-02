@@ -238,6 +238,59 @@ function desktopEntryContent({ name, execPath, args = [], iconPath = '', comment
   return `${lines.join('\n')}\n`;
 }
 
+// 専用ウィンドウ右上の三点リーダーメニュー（ChromeのPWAと同じ形）。
+// ページ内容を押し込まず、透明オーバーレイViewとして右上に重ねる
+// （main.js 参照）。閉じているときは三点ボタンだけ、開くとその下に
+// メニューが出る分だけViewを広げる。
+// ここの寸法は renderer/style.css の .pwa-menu-* と一致させること。
+// Viewの縁から4px内側に描く（影の分）ので、見た目の余白は12px。
+const PWA_MENU_MARGIN = 8;
+const PWA_MENU_BUTTON_SIZE = 44; // 三点ボタン36px + 影の余白
+const PWA_MENU_WIDTH = 240; // メニュー232px + 影の余白
+const PWA_MENU_HEIGHT = 176; // ボタン44 + 隙間6 + メニュー126
+
+// 通常のtamagoウィンドウのタブで開いてよいURLか。
+// 専用ウィンドウ内を遷移した先が about:blank や内部スキームなら出さない。
+function isPwaOpenableUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+// 三点ボタンを出すかどうか。フルスクリーン（HTML／ウィンドウ）中は
+// ページの邪魔をしないよう隠す。
+function pwaMenuVisible({ url = '', fullscreen = false, htmlFullscreen = false } = {}) {
+  if (fullscreen || htmlFullscreen) return false;
+  return isPwaOpenableUrl(url);
+}
+
+// コンテンツ領域に置く bounds。閉じているときは右上の三点ボタンだけ、
+// open のときは全面（外側クリックをここで受けて閉じるため。
+// 三点ボタンとメニューの見た目の位置はCSS側で右上に固定する）。
+// ウィンドウがボタンより狭いときははみ出さないよう詰める。
+function pwaMenuBounds(contentWidth, contentHeight, open = false) {
+  const width = Math.max(0, Math.round(Number(contentWidth) || 0));
+  const height = Math.max(0, Math.round(Number(contentHeight) || 0));
+  if (open) return { x: 0, y: 0, width, height };
+  const viewWidth = Math.min(
+    PWA_MENU_BUTTON_SIZE,
+    Math.max(0, width - PWA_MENU_MARGIN * 2),
+  );
+  const viewHeight = Math.min(
+    PWA_MENU_BUTTON_SIZE,
+    Math.max(0, height - PWA_MENU_MARGIN * 2),
+  );
+  return {
+    x: Math.max(0, width - PWA_MENU_MARGIN - viewWidth),
+    y: Math.min(PWA_MENU_MARGIN, Math.max(0, height - viewHeight)),
+    width: viewWidth,
+    height: viewHeight,
+  };
+}
+
 // 起動引数からアプリIDを取り出す（--app=<id>）。
 function appIdFromArgv(argv) {
   if (!Array.isArray(argv)) return '';
@@ -261,4 +314,9 @@ module.exports = {
   icoFromPng,
   desktopEntryContent,
   appIdFromArgv,
+  PWA_MENU_MARGIN,
+  PWA_MENU_BUTTON_SIZE,
+  isPwaOpenableUrl,
+  pwaMenuVisible,
+  pwaMenuBounds,
 };
