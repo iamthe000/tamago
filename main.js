@@ -31,8 +31,9 @@ const {
   desktopEntryContent,
   isSecurePageUrl,
   isPwaOpenableUrl,
-  pwaMenuVisible,
-  pwaMenuBounds,
+  pwaOriginLabel,
+  pwaTitlebarColors,
+  pwaTitlebarLayout,
 } = require('./pwa');
 const {
   sidebarOverlayEligible,
@@ -2412,9 +2413,12 @@ function captureMenuItems(ctx, tab) {
 // シークレットでは検出も追加もしない。
 const pwaManifestCache = new Map(); // manifestUrl -> { at, app }
 const pwaAppWindows = new Map(); // id -> BrowserWindow
-// 専用ウィンドウ右上の三点リーダーメニュー（オーバーレイ）。
-// BrowserWindow -> { entry, view, htmlFullscreen, menuOpen, update, closeMenu }
-const pwaMenuOverlays = new Map();
+// 専用ウィンドウのChrome風タイトルバーとページViewの状態。
+// BrowserWindow -> state（setupPwaTitlebar 参照）。疑似最大化の
+// 状態（pseudoMaximized 等）もここに持ち、通常ウィンドウと
+// 同じ仕組み（toggleMaximize 等）を layoutWindow /
+// notifyMaximized フック経由で使う。
+const pwaTitlebars = new Map();
 
 // セッション経由で取る（User-Agent は tamago のまま、ログイン状態も共有）
 function fetchPwaResource(ses, url, timeoutMs = 10000) {
@@ -2706,15 +2710,64 @@ function openUrlInNormalWindow(url) {
   return true;
 }
 
-// 専用ウィンドウ右上に三点リーダーメニューを重ねる（ChromeのPWAと
-// 同じ形）。ウェブストア判定バッジと同じ透明オーバーレイViewで、
-// ページ内容は押し込まない。閉じているときは三点ボタンだけの
-// 大きさに縮め、開いたときは全面に広げて外側クリックを受ける。
-// ページ遷移・リサイズ・最大化に追随し、フルスクリーン中は隠す。
-// メニュー外クリック（全面に広がったオーバーレイで受ける）・Esc・
-// 遷移・ウィンドウ／オーバーレイのblurで閉じる。
-function setupPwaMenu(win, entry) {
-  const view = new WebContentsView({
+// 専用ウィンドウのChrome風タイトルバー。フレームレスにして、
+// 上端にタイトルバーView（左に現在ページのオリジン、右に三点
+// メニューと最小化・最大化／復元・閉じる）、その下にページViewを
+// 置く。背景は manifest の theme_color（無ければtamagoの背景色）、
+// 文字色は読める方を pwaTitlebarColors が選ぶ。
+// メニューを開いたときだけタイトルバーViewを全面に広げて
+// 外側クリックを受ける（ページの位置は変えず、メニューが重なる）。
+// メニューは外側クリック・Esc・遷移・ウィンドウ／タイトルバーの
+// blurで閉じる。フルスクリーン（HTML／ウィンドウ）中はバーを消す。
+function layoutPwaWindow(state) {
+  const { win, pageView, titlebarView } = state;
+  if (!win || win.isDestroyed()) return;
+  const [width, height] = win.getContentSize();
+  const bounds = pwaTitlebarLayout(width, height, {
+    fullscreen: win.isFullScreen(),
+    htmlFullscreen: state.htmlFullscreen,
+    menuOpen: state.menuOpen,
+  });
+  if (!pageView.webContents.isDestroyed()) pageView.setBounds(bounds.page);
+  if (!titlebarView.webContents.isDestroyed()) {
+    // メニュー展開中は全面に広がるので透明にしてページを見せ、
+    // 通常時はバー色で塗って初期表示のちらつきを防ぐ
+    titlebarView.setBackgroundColor(
+      state.menuOpen && bounds.barHeight > 0 ? '#00000000' : state.colors.background,
+    );
+    titlebarView.setBounds(bounds.titlebar);
+  }
+}
+
+function sendPwaTitlebarState(state) {
+  const { win, pageView, titlebarView } = state;
+  if (!win || win.isDestroyed() || titlebarView.webContents.isDestroyed()) return;
+  const url = pageView.webContents.isDestroyed()
+    ? '' : (pageView.webContents.getURL() || state.entry.startUrl);
+  titlebarView.webContents.send('pwa-titlebar:state', {
+    origin: pwaOriginLabel(url, state.entry.name),
+    canOpenInTamago: isPwaOpenableUrl(url),
+    maximized: isMaximizedLike(state),
+    colors: state.colors,
+  });
+}
+
+function closePwaMenu(state, { focusPage = false } = {}) {
+  if (!state.menuOpen) return;
+  state.menuOpen = false;
+  if (!state.titlebarView.webContents.isDestroyed()) {
+    state.titlebarView.webContents.send('pwa-titlebar:close-menu');
+  }
+  layoutPwaWindow(state);
+  if (focusPage && state.win && !state.win.isDestroyed() && state.win.isFocused()
+    && !state.pageView.webContents.isDestroyed()) {
+    state.pageView.webContents.focus();
+  }
+}
+
+function setupPwaTitlebar(win, entry, pageView) {
+  const colors = pwaTitlebarColors(entry.themeColor, settings.bgColor);
+  const titlebarView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -2722,90 +2775,118 @@ function setupPwaMenu(win, entry) {
       sandbox: true,
     },
   });
-  view.setBackgroundColor('#00000000');
-  const overlayWc = view.webContents;
-  overlayWc.setWindowOpenHandler(() => ({ action: 'deny' }));
-  overlayWc.on('will-navigate', (event, targetUrl) => {
+  const titlebarWc = titlebarView.webContents;
+  titlebarWc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  titlebarWc.on('will-navigate', (event, targetUrl) => {
     if (!targetUrl.startsWith('file://')) event.preventDefault();
   });
-  const state = { entry, view, htmlFullscreen: false, menuOpen: false };
-  pwaMenuOverlays.set(win, state);
+  const state = {
+    win,
+    entry,
+    pageView,
+    titlebarView,
+    colors,
+    htmlFullscreen: false,
+    // trackWindowBounds が通常ウィンドウと共通で見るフィールド。
+    // HTMLフルスクリーン中は画面boundsを通常サイズとして保存しない
+    htmlFullscreenTabId: null,
+    menuOpen: false,
+    // 疑似最大化（通常ウィンドウと共通の仕組みを使う）
+    pseudoMaximized: false,
+    restoreBounds: null,
+    maximizedBounds: null,
+    lastNormalBounds: win.getBounds(),
+    suppressUnmaximize: false,
+    boundsChange: null,
+    layoutWindow: () => layoutPwaWindow(state),
+    notifyMaximized: () => sendPwaTitlebarState(state),
+  };
+  pwaTitlebars.set(win, state);
+  // ページが下、タイトルバーが上（メニュー展開時にページへ重なる）
+  win.contentView.addChildView(pageView);
+  win.contentView.addChildView(titlebarView);
+  layoutPwaWindow(state);
 
-  const update = () => {
-    if (win.isDestroyed() || overlayWc.isDestroyed()) return;
-    const url = win.webContents.isDestroyed()
-      ? '' : (win.webContents.getURL() || entry.startUrl);
-    const visible = pwaMenuVisible({
-      url,
-      fullscreen: win.isFullScreen(),
-      htmlFullscreen: state.htmlFullscreen,
-    });
-    const attached = win.contentView.children.includes(view);
-    if (!visible) {
-      if (state.menuOpen) {
-        state.menuOpen = false;
-        overlayWc.send('pwa-menu:close');
-      }
-      if (attached) win.contentView.removeChildView(view);
+  win.on('resize', () => { trackWindowBounds(state); layoutPwaWindow(state); });
+  win.on('move', () => trackWindowBounds(state));
+  win.on('maximize', () => handleNativeMaximize(state));
+  win.on('unmaximize', () => {
+    if (state.suppressUnmaximize) return;
+    if (state.pseudoMaximized) {
+      // 疑似最大化中にOS側の復元が来たら、保存済みの復元先へ戻す
+      exitPseudoMaximize(state);
       return;
     }
-    if (!attached) win.contentView.addChildView(view); // ページより前面へ
-    const [width, height] = win.getContentSize();
-    view.setBounds(pwaMenuBounds(width, height, state.menuOpen));
-  };
-  const closeMenu = () => {
-    if (!state.menuOpen) return;
-    state.menuOpen = false;
-    if (!overlayWc.isDestroyed()) overlayWc.send('pwa-menu:close');
-    update();
-  };
-  state.update = update;
-  state.closeMenu = closeMenu;
-
-  win.on('resize', update);
-  win.on('maximize', update);
-  win.on('unmaximize', update);
-  win.on('restore', update);
-  win.on('enter-full-screen', update);
-  win.on('leave-full-screen', update);
-  win.on('blur', closeMenu);
-  overlayWc.on('blur', closeMenu);
-  const wc = win.webContents;
-  wc.on('enter-html-full-screen', () => { state.htmlFullscreen = true; update(); });
-  wc.on('leave-html-full-screen', () => { state.htmlFullscreen = false; update(); });
-  // 遷移したらメニューは閉じ、三点ボタンは維持する。
+    layoutPwaWindow(state);
+    sendPwaTitlebarState(state);
+  });
+  win.on('restore', () => {
+    layoutPwaWindow(state);
+    sendPwaTitlebarState(state);
+  });
+  win.on('enter-full-screen', () => {
+    closePwaMenu(state);
+    layoutPwaWindow(state);
+  });
+  win.on('leave-full-screen', () => layoutPwaWindow(state));
+  win.on('blur', () => closePwaMenu(state));
+  titlebarWc.on('blur', () => closePwaMenu(state));
+  const pageWc = pageView.webContents;
+  pageWc.on('enter-html-full-screen', () => {
+    state.htmlFullscreen = true;
+    state.htmlFullscreenTabId = 'pwa';
+    closePwaMenu(state);
+    layoutPwaWindow(state);
+  });
+  pageWc.on('leave-html-full-screen', () => {
+    state.htmlFullscreen = false;
+    state.htmlFullscreenTabId = null;
+    layoutPwaWindow(state);
+  });
+  // 遷移したらメニューは閉じ、オリジン表示を追従させる。
   // 「tamagoで開く」先はその時点の現在URLにする
-  const onNavigate = () => { closeMenu(); update(); };
-  wc.on('did-navigate', onNavigate);
-  wc.on('did-navigate-in-page', onNavigate);
-  wc.on('did-finish-load', update);
-  // Escで閉じる（オーバーレイ側でも拾うが、ページにフォーカスが
+  const onNavigate = () => {
+    closePwaMenu(state);
+    sendPwaTitlebarState(state);
+  };
+  pageWc.on('did-navigate', onNavigate);
+  pageWc.on('did-navigate-in-page', onNavigate);
+  pageWc.on('did-finish-load', () => sendPwaTitlebarState(state));
+  // Escで閉じる（タイトルバー側でも拾うが、ページにフォーカスが
   // ある場合に備えて両方に付ける）
   const onEscape = (_event, input) => {
-    if (input.type === 'keyDown' && input.key === 'Escape') closeMenu();
+    if (input.type === 'keyDown' && input.key === 'Escape') {
+      closePwaMenu(state, { focusPage: true });
+    }
   };
-  wc.on('before-input-event', onEscape);
-  overlayWc.on('before-input-event', onEscape);
+  pageWc.on('before-input-event', onEscape);
+  titlebarWc.on('before-input-event', onEscape);
 
-  overlayWc.loadFile(path.join(__dirname, 'renderer', 'pwa-menu.html'))
-    .then(update)
+  titlebarWc.loadFile(path.join(__dirname, 'renderer', 'pwa-titlebar.html'))
+    .then(() => {
+      layoutPwaWindow(state);
+      sendPwaTitlebarState(state);
+      // 起動直後のキー入力はページへ（メニュー操作中は奪わない）
+      if (!state.menuOpen && win.isFocused() && !pageWc.isDestroyed()) {
+        pageWc.focus();
+      }
+    })
     .catch((error) => {
-      diag('pwa-menu-load-failed', {
+      diag('pwa-titlebar-load-failed', {
         error: String(error && error.message ? error.message : error).slice(0, 200),
       });
     });
-  update();
   return state;
 }
 
-// IPCの送信元が専用ウィンドウの三点メニューオーバーレイなら
-// [win, state] を返す。それ以外（通常UI・ページ等）は null。
-function pwaMenuOverlayFromEvent(event) {
+// IPCの送信元が専用ウィンドウのタイトルバーなら state を返す。
+// それ以外（通常UI・ページ等）は null。
+function pwaTitlebarFromEvent(event) {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return null;
-  for (const [win, state] of pwaMenuOverlays) {
-    if (!state.view.webContents.isDestroyed()
-      && state.view.webContents === event.sender) {
-      return [win, state];
+  for (const state of pwaTitlebars.values()) {
+    if (!state.titlebarView.webContents.isDestroyed()
+      && state.titlebarView.webContents === event.sender) {
+      return state;
     }
   }
   return null;
@@ -2822,15 +2903,29 @@ function openPwaApp(id) {
     return existing;
   }
   const iconPath = entry.iconFile ? path.join(pwaIconDir(), entry.iconFile) : '';
+  const colors = pwaTitlebarColors(entry.themeColor, settings.bgColor);
   const win = new BrowserWindow({
     width: 1100,
     height: 780,
     minWidth: 480,
     minHeight: 360,
     title: entry.name,
-    backgroundColor: entry.backgroundColor || entry.themeColor || settings.bgColor,
+    frame: false,
+    backgroundColor: colors.background,
     autoHideMenuBar: true,
     ...(iconPath && fs.existsSync(iconPath) ? { icon: iconPath } : {}),
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  Menu.setApplicationMenu(null);
+  // ウィンドウ自体のWebContentsは使わない（タイトルバーとページは
+  // それぞれWebContentsView）。自前ページ以外へは遷移させない
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  const pageView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'preload-internal.js'),
       contextIsolation: true,
@@ -2839,19 +2934,23 @@ function openPwaApp(id) {
       plugins: true,
     },
   });
-  Menu.setApplicationMenu(null);
+  pageView.setBackgroundColor(entry.backgroundColor || entry.themeColor || settings.bgColor);
+  const pageWc = pageView.webContents;
   pwaAppWindows.set(id, win);
   win.on('closed', () => {
     pwaAppWindows.delete(id);
-    const overlay = pwaMenuOverlays.get(win);
-    pwaMenuOverlays.delete(win);
-    if (overlay && !overlay.view.webContents.isDestroyed()) {
-      overlay.view.webContents.close();
+    const state = pwaTitlebars.get(win);
+    pwaTitlebars.delete(win);
+    if (state) {
+      clearBoundsChange(state);
+      for (const view of [state.titlebarView, state.pageView]) {
+        if (!view.webContents.isDestroyed()) view.webContents.close();
+      }
     }
   });
-  win.on('page-title-updated', (event) => {
+  pageWc.on('page-title-updated', (event) => {
     event.preventDefault();
-    win.setTitle(entry.name);
+    if (!win.isDestroyed()) win.setTitle(entry.name);
   });
   const inScope = (url) => {
     try {
@@ -2864,33 +2963,41 @@ function openPwaApp(id) {
       return false;
     }
   };
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  pageWc.setWindowOpenHandler(({ url }) => {
     if (inScope(url)) {
-      win.loadURL(url).catch(() => {});
+      pageWc.loadURL(url).catch(() => {});
     } else if (/^https?:/i.test(url)) {
       // 範囲外は通常のtamagoウィンドウのタブで開く
       openUrlInNormalWindow(url);
     }
     return { action: 'deny' };
   });
+  const state = setupPwaTitlebar(win, entry, pageView);
   // 専用ウィンドウでも最低限の操作は効くようにする。
-  // 三点メニューにフォーカスがあるときも同じ操作が効くよう、
-  // オーバーレイ側にも付ける
+  // タイトルバーにフォーカスがあるときも同じ操作が効くよう、
+  // タイトルバー側にも付ける
   const onBeforeInput = (event, input) => {
     if (input.type !== 'keyDown') return;
     const key = String(input.key || '').toLowerCase();
     if (key === 'f5' || ((input.control || input.meta) && key === 'r')) {
       event.preventDefault();
-      win.webContents.reload();
+      pageWc.reload();
     } else if ((input.control || input.meta) && key === 'w') {
       event.preventDefault();
       win.close();
+    } else if (key === 'f11') {
+      event.preventDefault();
+      win.setFullScreen(!win.isFullScreen());
+    } else if (key === 'escape' && win.isFullScreen() && !state.htmlFullscreen) {
+      // HTMLフルスクリーンのEscはページ側の解除に任せる
+      event.preventDefault();
+      win.setFullScreen(false);
     }
   };
-  win.webContents.on('before-input-event', onBeforeInput);
-  const overlay = setupPwaMenu(win, entry);
-  overlay.view.webContents.on('before-input-event', onBeforeInput);
-  win.loadURL(entry.startUrl).catch(() => {});
+  pageWc.on('before-input-event', onBeforeInput);
+  state.titlebarView.webContents.on('before-input-event', onBeforeInput);
+  pageWc.loadURL(entry.startUrl).catch(() => {});
+  pageWc.focus();
   return win;
 }
 
@@ -3138,6 +3245,19 @@ function sendMaximized(ctx) {
   }
 }
 
+// 疑似最大化は通常ウィンドウ（ctx）とPWA専用ウィンドウ（state）で
+// 共通。レイアウトと最大化状態の通知先だけが違うので、PWA側は
+// layoutWindow / notifyMaximized フックで差し替える。
+function layoutWindowOf(ctx) {
+  if (ctx.layoutWindow) ctx.layoutWindow();
+  else layout(ctx);
+}
+
+function notifyMaximizedOf(ctx) {
+  if (ctx.notifyMaximized) ctx.notifyMaximized();
+  else sendMaximized(ctx);
+}
+
 function sendFullscreenUi(ctx) {
   if (ctx.win && !ctx.win.isDestroyed()) {
     ctx.win.webContents.send('window:html-fullscreen', Boolean(
@@ -3255,7 +3375,7 @@ function setWindowBoundsProgrammatically(ctx, bounds, kind) {
       // 元のboundsのままにして、繰り返しでずれていかないようにする
       ctx.lastNormalBounds = expected;
     }
-    layout(ctx);
+    layoutWindowOf(ctx);
   }, BOUNDS_CHANGE_GRACE_MS);
   if (change.timer.unref) change.timer.unref();
   ctx.win.setBounds(expected);
@@ -3275,8 +3395,8 @@ function enterPseudoMaximize(ctx, fromBounds) {
   ctx.pseudoMaximized = true;
   ctx.maximizedBounds = maximizedBoundsFor(ctx.restoreBounds);
   setWindowBoundsProgrammatically(ctx, ctx.maximizedBounds, 'maximize');
-  layout(ctx);
-  sendMaximized(ctx);
+  layoutWindowOf(ctx);
+  notifyMaximizedOf(ctx);
 }
 
 function exitPseudoMaximize(ctx) {
@@ -3289,8 +3409,8 @@ function exitPseudoMaximize(ctx) {
     ctx.lastNormalBounds = { ...target };
     setWindowBoundsProgrammatically(ctx, target, 'restore');
   }
-  layout(ctx);
-  sendMaximized(ctx);
+  layoutWindowOf(ctx);
+  notifyMaximizedOf(ctx);
 }
 
 function toggleMaximize(ctx) {
@@ -3312,8 +3432,8 @@ function handleNativeMaximize(ctx) {
   const current = ctx.win.getBounds();
   const target = maximizedBoundsFor(current);
   if (boundsEqual(current, target, 4)) {
-    layout(ctx);
-    sendMaximized(ctx);
+    layoutWindowOf(ctx);
+    notifyMaximizedOf(ctx);
     return;
   }
   const fromBounds = ctx.lastNormalBounds ? { ...ctx.lastNormalBounds } : current;
@@ -3333,7 +3453,7 @@ function trackWindowBounds(ctx) {
   if (!ctx.win || ctx.win.isDestroyed() || ctx.win.isMaximized()) return;
   // HTML Fullscreen中の画面boundsを通常サイズとして保存しない。
   if (ctx.htmlFullscreenTabId !== null || ctx.win.isFullScreen()) {
-    layout(ctx);
+    layoutWindowOf(ctx);
     return;
   }
   const bounds = ctx.win.getBounds();
@@ -3349,7 +3469,7 @@ function trackWindowBounds(ctx) {
         ctx.lastNormalBounds = { ...expected };
       }
     }
-    layout(ctx);
+    layoutWindowOf(ctx);
     return;
   }
   if (ctx.pseudoMaximized) {
@@ -3360,12 +3480,12 @@ function trackWindowBounds(ctx) {
       ctx.maximizedBounds = null;
       ctx.restoreBounds = null;
       ctx.lastNormalBounds = bounds;
-      sendMaximized(ctx);
+      notifyMaximizedOf(ctx);
     }
   } else {
     ctx.lastNormalBounds = bounds;
   }
-  layout(ctx);
+  layoutWindowOf(ctx);
 }
 
 // 疑似最大化中に作業領域が変わった（解像度変更・下余白設定変更）場合の
@@ -3374,7 +3494,7 @@ function refitPseudoMaximize(ctx) {
   if (!ctx.pseudoMaximized || !ctx.win || ctx.win.isDestroyed()) return;
   ctx.maximizedBounds = maximizedBoundsFor(ctx.restoreBounds || ctx.win.getBounds());
   setWindowBoundsProgrammatically(ctx, ctx.maximizedBounds, 'maximize');
-  layout(ctx);
+  layoutWindowOf(ctx);
 }
 
 // ---------- ウィンドウ ----------
@@ -3630,6 +3750,10 @@ function createWindowInner({ incognito = false, restore = false, initialUrls = [
 function onDisplayMetricsChanged() {
   for (const ctx of windows) {
     refitPseudoMaximize(ctx);
+  }
+  for (const state of pwaTitlebars.values()) {
+    refitPseudoMaximize(state);
+    layoutPwaWindow(state);
   }
 }
 
@@ -4591,6 +4715,17 @@ function applySettings({ zoomChanged = false, addressSuggestChanged = false } = 
     updateWebstoreBadge(ctx);
     if (ctx.devtools.open) sendDevToolsBarInit(ctx);
   }
+  // PWA専用ウィンドウも疑似最大化の下余白と、theme_color が
+  // 無い場合のバー色（tamagoの背景色）を追従させる
+  for (const state of pwaTitlebars.values()) {
+    state.colors = pwaTitlebarColors(state.entry.themeColor, settings.bgColor);
+    if (state.win && !state.win.isDestroyed()) {
+      state.win.setBackgroundColor(state.colors.background);
+    }
+    refitPseudoMaximize(state);
+    layoutPwaWindow(state);
+    sendPwaTitlebarState(state);
+  }
   sendDataState(true);
 }
 
@@ -4710,30 +4845,44 @@ ipcMain.on('pwa:open-app', (event, id) => withCtx(event, (ctx) => {
 ipcMain.on('pwa:remove-app', (event, id) => withCtx(event, (ctx) => {
   if (!ctx.incognito) removePwaApp(String(id || ''));
 }));
-// 専用ウィンドウ右上の三点リーダーメニュー。送信元がその専用
-// ウィンドウのオーバーレイである場合だけ受ける。URLはレンダラーから
-// 受け取らず、専用ウィンドウの現在のURLをそのまま使う。
+// 専用ウィンドウのChrome風タイトルバー。送信元がその専用
+// ウィンドウのタイトルバーである場合だけ受ける。URLはレンダラーから
+// 受け取らず、ページViewの現在のURLをそのまま使う。
 // 「tamagoで開く」でも専用ウィンドウは閉じない
-ipcMain.on('ui:pwa-menu-state', (event, open) => {
-  const found = pwaMenuOverlayFromEvent(event);
-  if (!found) return;
-  const [, state] = found;
-  state.menuOpen = Boolean(open);
-  state.update();
+ipcMain.on('ui:pwa-titlebar-ready', (event) => {
+  const state = pwaTitlebarFromEvent(event);
+  if (state) sendPwaTitlebarState(state);
 });
-ipcMain.on('ui:pwa-menu-action', (event, action) => {
-  const found = pwaMenuOverlayFromEvent(event);
-  if (!found) return;
-  const [win, state] = found;
-  state.closeMenu();
-  if (win.isDestroyed() || win.webContents.isDestroyed()) return;
-  const url = win.webContents.getURL() || state.entry.startUrl;
+ipcMain.on('ui:pwa-titlebar-menu-state', (event, open) => {
+  const state = pwaTitlebarFromEvent(event);
+  if (!state) return;
+  state.menuOpen = Boolean(open);
+  layoutPwaWindow(state);
+});
+ipcMain.on('ui:pwa-titlebar-menu-action', (event, action) => {
+  const state = pwaTitlebarFromEvent(event);
+  if (!state) return;
+  closePwaMenu(state, { focusPage: true });
+  const { win, pageView } = state;
+  if (win.isDestroyed() || pageView.webContents.isDestroyed()) return;
+  const url = pageView.webContents.getURL() || state.entry.startUrl;
   if (action === 'open-in-tamago') {
     openUrlInNormalWindow(url);
   } else if (action === 'reload') {
-    win.webContents.reload();
+    pageView.webContents.reload();
   } else if (action === 'copy-url' && isPwaOpenableUrl(url)) {
     clipboard.writeText(url);
+  }
+});
+ipcMain.on('ui:pwa-titlebar-window-action', (event, action) => {
+  const state = pwaTitlebarFromEvent(event);
+  if (!state || state.win.isDestroyed()) return;
+  if (action === 'minimize') {
+    state.win.minimize();
+  } else if (action === 'toggle-maximize') {
+    toggleMaximize(state);
+  } else if (action === 'close') {
+    state.win.close();
   }
 });
 ipcMain.handle('import:bookmarks', (event) => {

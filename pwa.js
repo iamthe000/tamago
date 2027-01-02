@@ -238,17 +238,6 @@ function desktopEntryContent({ name, execPath, args = [], iconPath = '', comment
   return `${lines.join('\n')}\n`;
 }
 
-// 専用ウィンドウ右上の三点リーダーメニュー（ChromeのPWAと同じ形）。
-// ページ内容を押し込まず、透明オーバーレイViewとして右上に重ねる
-// （main.js 参照）。閉じているときは三点ボタンだけ、開くとその下に
-// メニューが出る分だけViewを広げる。
-// ここの寸法は renderer/style.css の .pwa-menu-* と一致させること。
-// Viewの縁から4px内側に描く（影の分）ので、見た目の余白は12px。
-const PWA_MENU_MARGIN = 8;
-const PWA_MENU_BUTTON_SIZE = 44; // 三点ボタン36px + 影の余白
-const PWA_MENU_WIDTH = 240; // メニュー232px + 影の余白
-const PWA_MENU_HEIGHT = 176; // ボタン44 + 隙間6 + メニュー126
-
 // 通常のtamagoウィンドウのタブで開いてよいURLか。
 // 専用ウィンドウ内を遷移した先が about:blank や内部スキームなら出さない。
 function isPwaOpenableUrl(url) {
@@ -260,34 +249,94 @@ function isPwaOpenableUrl(url) {
   }
 }
 
-// 三点ボタンを出すかどうか。フルスクリーン（HTML／ウィンドウ）中は
-// ページの邪魔をしないよう隠す。
-function pwaMenuVisible({ url = '', fullscreen = false, htmlFullscreen = false } = {}) {
-  if (fullscreen || htmlFullscreen) return false;
-  return isPwaOpenableUrl(url);
+// 専用ウィンドウのChrome風タイトルバー（main.js /
+// renderer/pwa-titlebar.html 参照）。左に現在ページのオリジン、
+// 右に三点メニューと最小化・最大化／復元・閉じる。ページは
+// バーの下に置き（押し込まないオーバーレイにはしない）、
+// メニューを開いたときだけタイトルバーViewを全面に広げて
+// 外側クリックを受ける（メニュー自体はページに重なる）。
+// ここの高さは renderer/style.css の .pwa-titlebar と一致させること。
+const PWA_TITLEBAR_HEIGHT = 40;
+
+// タイトルバー左に出すオリジン表示。http/https はホスト名
+// （ポート付きならポートも）。それ以外（about:blank・内部
+// スキーム・file: 等）はパス等を晒さず fallback（アプリ名）を出す。
+function pwaOriginLabel(url, fallback = '') {
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.host;
+  } catch { /* fallback へ */ }
+  return String(fallback || '');
 }
 
-// コンテンツ領域に置く bounds。閉じているときは右上の三点ボタンだけ、
-// open のときは全面（外側クリックをここで受けて閉じるため。
-// 三点ボタンとメニューの見た目の位置はCSS側で右上に固定する）。
-// ウィンドウがボタンより狭いときははみ出さないよう詰める。
-function pwaMenuBounds(contentWidth, contentHeight, open = false) {
+function parseHexColor(value) {
+  const match = /^#([0-9a-f]{3,8})$/i.exec(String(value || '').trim());
+  if (!match) return null;
+  let hex = match[1];
+  if (hex.length === 3 || hex.length === 4) {
+    hex = [...hex].map((c) => c + c).join('');
+  }
+  if (hex.length !== 6 && hex.length !== 8) return null;
+  return {
+    r: parseInt(hex.slice(0, 2), 16),
+    g: parseInt(hex.slice(2, 4), 16),
+    b: parseInt(hex.slice(4, 6), 16),
+    a: hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+  };
+}
+
+// タイトルバーの配色。背景は manifest の theme_color、無ければ
+// fallbackColor（tamagoの背景色）。半透明の theme_color は
+// 白に重ねた色に均して、文字が読める不透明なバーにする。
+// 文字・アイコン色は背景とのコントラストが高い方（濃色／白）を選ぶ。
+function pwaTitlebarColors(themeColor, fallbackColor = '') {
+  const parsed = parseHexColor(themeColor)
+    || parseHexColor(fallbackColor)
+    || parseHexColor('#f6df9a');
+  const mix = (channel) => Math.round(channel * parsed.a + 255 * (1 - parsed.a));
+  const bg = { r: mix(parsed.r), g: mix(parsed.g), b: mix(parsed.b) };
+  const linear = (channel) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(bg.r) + 0.7152 * linear(bg.g) + 0.0722 * linear(bg.b);
+  const contrastWith = (other) => (Math.max(luminance, other) + 0.05)
+    / (Math.min(luminance, other) + 0.05);
+  // 濃色 #202124 の相対輝度は約0.015、白は1
+  const onDark = contrastWith(1) >= contrastWith(0.015);
+  const hex = (channel) => channel.toString(16).padStart(2, '0');
+  return {
+    background: `#${hex(bg.r)}${hex(bg.g)}${hex(bg.b)}`,
+    foreground: onDark ? '#ffffff' : '#202124',
+    // ボタンのホバー背景と、三点ボタンの丸背景（Chromeと同じ薄い円）
+    hover: onDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(32, 33, 36, 0.08)',
+    circle: onDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(32, 33, 36, 0.10)',
+  };
+}
+
+// タイトルバーViewとページViewの bounds。ページはバーの下。
+// フルスクリーン（HTML／ウィンドウ）中はバーを消してページ全面。
+// メニューが開いている間はタイトルバーViewだけ全面に広げ、
+// ページの bounds は変えない（メニューがページに重なる）。
+function pwaTitlebarLayout(contentWidth, contentHeight, {
+  fullscreen = false,
+  htmlFullscreen = false,
+  menuOpen = false,
+} = {}) {
   const width = Math.max(0, Math.round(Number(contentWidth) || 0));
   const height = Math.max(0, Math.round(Number(contentHeight) || 0));
-  if (open) return { x: 0, y: 0, width, height };
-  const viewWidth = Math.min(
-    PWA_MENU_BUTTON_SIZE,
-    Math.max(0, width - PWA_MENU_MARGIN * 2),
-  );
-  const viewHeight = Math.min(
-    PWA_MENU_BUTTON_SIZE,
-    Math.max(0, height - PWA_MENU_MARGIN * 2),
-  );
+  const barHeight = fullscreen || htmlFullscreen
+    ? 0
+    : Math.min(PWA_TITLEBAR_HEIGHT, height);
   return {
-    x: Math.max(0, width - PWA_MENU_MARGIN - viewWidth),
-    y: Math.min(PWA_MENU_MARGIN, Math.max(0, height - viewHeight)),
-    width: viewWidth,
-    height: viewHeight,
+    barHeight,
+    titlebar: {
+      x: 0,
+      y: 0,
+      width,
+      height: menuOpen && barHeight > 0 ? height : barHeight,
+    },
+    page: { x: 0, y: barHeight, width, height: height - barHeight },
   };
 }
 
@@ -314,9 +363,9 @@ module.exports = {
   icoFromPng,
   desktopEntryContent,
   appIdFromArgv,
-  PWA_MENU_MARGIN,
-  PWA_MENU_BUTTON_SIZE,
   isPwaOpenableUrl,
-  pwaMenuVisible,
-  pwaMenuBounds,
+  PWA_TITLEBAR_HEIGHT,
+  pwaOriginLabel,
+  pwaTitlebarColors,
+  pwaTitlebarLayout,
 };

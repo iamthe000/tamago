@@ -1388,50 +1388,107 @@ body.webstore-badge-overlay { background: transparent; display: block; margin: 0
 }
 .webstore-badge-button:disabled { opacity: 0.6; cursor: default; }
 
-/* PWA専用ウィンドウ右上の三点リーダーメニュー（透明オーバーレイ）。
-   寸法は pwa.js の PWA_MENU_* と一致させること（Viewの縁から4px
-   内側に描き、影の分を確保する）。 */
-body.pwa-menu-overlay {
+/* PWA専用ウィンドウのChrome風タイトルバー。高さ40pxは
+   pwa.js の PWA_TITLEBAR_HEIGHT と一致させること。配色は
+   manifest の theme_color から main が決めて CSS 変数で渡す
+   （既定は卵色）。メニューを開くとViewが全面に広がるが、
+   バー自体は上端40pxのまま、メニューだけがページに重なる。 */
+body.pwa-titlebar-window {
+  --pwa-bar-bg: #f6df9a;
+  --pwa-bar-fg: #202124;
+  --pwa-bar-hover: rgba(32, 33, 36, 0.08);
+  --pwa-bar-circle: rgba(32, 33, 36, 0.10);
   background: transparent;
   display: block;
   margin: 0;
-  padding: 4px;
-  box-sizing: border-box;
   overflow: hidden;
 }
-/* 開いたときはViewが全面に広がるので、右上12pxの位置に固定し直す
-   （閉じているときの三点ボタンと位置を合わせる） */
-body.pwa-menu-overlay.menu-open { padding: 12px 12px 4px 4px; }
-#pwa-menu-root { width: 232px; max-width: 100%; margin-left: auto; }
+.pwa-titlebar {
+  box-sizing: border-box;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  padding-left: 16px;
+  background: var(--pwa-bar-bg);
+  color: var(--pwa-bar-fg);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.pwa-origin {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 13px sans-serif;
+}
+.pwa-titlebar-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
 #pwa-menu-button {
   box-sizing: border-box;
-  width: 36px;
-  height: 36px;
-  margin-left: auto;
+  width: 32px;
+  height: 32px;
+  margin-right: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0;
   cursor: pointer;
-  background: rgba(255, 253, 244, 0.92);
-  color: #4a3f14;
-  border: 1.5px solid #4a3f14;
+  background: var(--pwa-bar-circle);
+  color: var(--pwa-bar-fg);
+  border: none;
   border-radius: 50%;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
 }
 #pwa-menu-button:hover,
-#pwa-menu-button[aria-expanded="true"] { background: #fbeec0; }
-#pwa-menu-button:focus-visible { outline: 2px solid #b07d10; outline-offset: 1px; }
+#pwa-menu-button[aria-expanded="true"] { background: var(--pwa-bar-hover); }
+#pwa-menu-button:focus-visible,
+.pwa-window-controls button:focus-visible {
+  outline: 2px solid var(--pwa-bar-fg);
+  outline-offset: -2px;
+}
+.pwa-window-controls {
+  display: flex;
+  height: 100%;
+}
+.pwa-window-controls button {
+  box-sizing: border-box;
+  width: 46px;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  background: transparent;
+  color: var(--pwa-bar-fg);
+  border: none;
+  border-radius: 0;
+}
+.pwa-window-controls button:hover { background: var(--pwa-bar-hover); }
+#pwa-win-close:hover { background: #e81123; color: #ffffff; }
+#pwa-win-maximize .icon-restore { display: none; }
+body.pwa-titlebar-window.maximized #pwa-win-maximize .icon-restore { display: block; }
+body.pwa-titlebar-window.maximized #pwa-win-maximize .icon-maximize { display: none; }
 #pwa-menu {
   box-sizing: border-box;
-  width: 100%;
-  margin-top: 6px;
+  position: absolute;
+  top: 46px;
+  /* 三点ボタンの右端（ウィンドウ操作3個分＋余白）に右端を合わせる */
+  right: 144px;
+  width: 232px;
+  max-width: calc(100vw - 16px);
   padding: 6px;
   background: #fffdf4;
   color: #4a3f14;
   border: 1.5px solid #4a3f14;
   border-radius: 14px;
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+  -webkit-app-region: no-drag;
 }
 #pwa-menu[hidden] { display: none; }
 #pwa-menu button {
@@ -1451,8 +1508,9 @@ body.pwa-menu-overlay.menu-open { padding: 12px 12px 4px 4px; }
   text-align: left;
   white-space: nowrap;
 }
-#pwa-menu button:hover,
+#pwa-menu button:hover:not(:disabled),
 #pwa-menu button:focus-visible { background: #fbeec0; outline: none; }
+#pwa-menu button:disabled { opacity: 0.45; cursor: default; }
 #pwa-menu button svg { flex: none; }
 
 /* ---------- 固定拡張アイコン・翻訳ボタン ---------- */
